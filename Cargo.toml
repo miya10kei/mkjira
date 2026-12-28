@@ -1,0 +1,30 @@
+[package]
+name = "mkjira"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.98"
+description = "縦長の狭いペインで使うJira Cloudの軽量TUI"
+repository = "https://github.com/miya10kei/mkjira"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = { version = "0.29", features = ["osc52"] }
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+rustix = { version = "1", features = ["event"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+signal-hook = "0.3"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+ureq = { version = "3", default-features = false, features = ["gzip", "platform-verifier", "rustls"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

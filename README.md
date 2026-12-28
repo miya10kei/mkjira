@@ -2,6 +2,20 @@
 
 縦長の狭いペインで使う、Jira Cloud の軽量TUI。
 
+## インストール
+
+[mise](https://mise.jdx.dev/)で入れる場合（最初のリリースを公開した後）:
+
+```sh
+mise use -g github:miya10kei/mkjira
+```
+
+対応環境はLinux（x86_64、arm64）とmacOS（arm64）です。ソースから入れるには、Rust 1.98以降とCコンパイラが必要です。
+
+```sh
+cargo install --locked --path .
+```
+
 ## 使い方
 
 ```sh
@@ -37,13 +51,16 @@ mkjira          # 起動
 - 選択式の入れ子や複数ユーザーなど、一部のカスタムフィールドは表示のみです。
 - リリース時に課題を別のバージョンへ移す処理は1件ずつ行います。途中で失敗した場合はリリースせずに止まります。
 - 課題の一覧は `~/.cache/mkjira` に本人だけが読める権限で保存します。`cache = false` で止められます。
+- 追加したタブとJQLの履歴は `~/.local/state/mkjira` に保存します。
 - `Ctrl-b` は herdr の既定プレフィックスなので使いません。
 
 ## 開発
 
 ```sh
-go test ./...
-go build -trimpath -ldflags "-s -w" .
+cargo test
+cargo clippy --all-targets -- -D warnings
 ```
 
-`internal/jira` がAPIクライアント、`internal/ui` が画面、`internal/demo` がメモリ上の模擬Jira（デモとテストで使用）です。
+`src/jira.rs` がAPIクライアント、`src/ui` が画面、`src/demo.rs` がメモリ上の模擬Jira（デモとテストで使用）です。
+
+`Cargo.toml` の `version` を上げて `main` に入れると、GitHub Actionsが3環境分をビルドし、`v<version>` のリリースとして公開します。
