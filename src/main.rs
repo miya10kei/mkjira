@@ -7,6 +7,7 @@ mod time;
 mod ui;
 
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     path::PathBuf,
 };
@@ -17,7 +18,7 @@ use clap_complete::Shell;
 
 use config::{Config, Store};
 use demo::Demo;
-use jira::Client;
+use jira::{BoardConfig, Client};
 
 /// Jira Cloudの軽量TUI
 #[derive(Parser)]
@@ -76,6 +77,32 @@ fn main() -> Result<()> {
     }
 }
 
+/// 完了していないエピックの状態と、ボードで出す列
+fn check_epics(client: &Client, board: &BoardConfig, project: &str) -> jira::Result<String> {
+    let (epics, _) = client.search(&ui::epic_jql(board, project, &[]), ui::LIMIT)?;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for epic in &epics {
+        let status = &epic.fields.status;
+        let columns = &board.column_config.columns;
+        let has_own = columns.iter().any(|column| column.has(status));
+        let own = if has_own {
+            ""
+        } else {
+            "、列の割り当てなし"
+        };
+        let place = match board.epic_column(status) {
+            Some(column) => format!("「{}」に表示", columns[column].name),
+            None => "子の見出しとしてだけ表示".into(),
+        };
+        let text = format!("{} ({}{own}): {place}", status.name, status.category.key);
+        *counts.entry(text).or_default() += 1;
+    }
+    let counts = counts
+        .iter()
+        .map(|(text, count)| format!("\n  {text}  {count}件"));
+    Ok(format!("{}件{}", epics.len(), counts.collect::<String>()))
+}
+
 /// mkjiraが使うAPIを、1回ずつ読み取る
 fn check(client: &Client, config: &Config) -> Result<()> {
     let mut has_failed = false;
@@ -101,18 +128,29 @@ fn check(client: &Client, config: &Config) -> Result<()> {
     };
     report("ボード", boards.map(|boards| format!("{}件", boards.len())));
     if id != 0 {
-        let board = client.board_config(id);
+        let info = client.board(id).unwrap_or_default();
+        let project = if config.project.is_empty() {
+            info.location.project_key
+        } else {
+            config.project.clone()
+        };
+        let board = client.board_config(id, &project);
+        let config_of_board = board.as_ref().ok().cloned();
         let filter = board.as_ref().ok().map(|board| board.filter.id.clone());
         report(
             "ボード設定",
             board.map(|board| {
                 format!(
-                    "{} (id {id}、{}列)",
+                    "{} (id {id}、{}、{}列)",
                     board.name,
+                    info.kind,
                     board.column_config.columns.len()
                 )
             }),
         );
+        if let Some(board) = config_of_board {
+            report("エピック", check_epics(client, &board, &project));
+        }
         if let Some(filter) = filter {
             let issues = client.search(&format!("filter = {filter} ORDER BY Rank ASC"), 1);
             let issue = issues

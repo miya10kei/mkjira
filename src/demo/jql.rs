@@ -163,7 +163,11 @@ impl Parser<'_> {
             ));
         };
         if field == "filter" {
-            return Ok(true);
+            return Ok(!self.state.hides_epics || self.issue.kind != "10");
+        }
+        if field == "hierarchylevel" && operator == ">=" {
+            let level = find(&TYPES, |t| t.0 == self.issue.kind).2;
+            return Ok(first.parse::<i64>().is_ok_and(|least| level >= least));
         }
         let have = self.values(&field).ok_or_else(|| {
             format!("フィールド '{field}' は存在しないか、閲覧する権限がありません。")

@@ -1,6 +1,6 @@
 //! 課題の一覧。ボードと、単純な一覧の2種類がある。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jiff::Timestamp;
 use ratatui::style::Color;
@@ -19,7 +19,7 @@ use super::{
     preview, sync_seg,
 };
 use crate::{
-    jira::{BoardConfig, Client, Column, DONE, Error, Issue, Result, Time},
+    jira::{BoardConfig, Client, Column, DONE, Error, Issue, Result, Status, Time},
     time,
 };
 
@@ -120,6 +120,21 @@ fn board_jql(board: &BoardConfig, project: &str, done_days: u32) -> String {
     )
 }
 
+/// 完了していないエピック。ボードのフィルターは、エピックを除いていることがある。
+/// ボードの主なプロジェクトのすべてと、`others`のプロジェクトの自分の担当を探す
+pub fn epic_jql(board: &BoardConfig, project: &str, others: &[&str]) -> String {
+    let mut scope = if project.is_empty() {
+        format!("filter = {}", board.filter.id)
+    } else {
+        format!("project = \"{project}\"")
+    };
+    if !others.is_empty() {
+        let others = others.join("\", \"");
+        scope += &format!(" OR project in (\"{others}\") AND assignee = currentUser()");
+    }
+    format!("({scope}) AND hierarchyLevel >= 1 AND statusCategory != Done ORDER BY Rank ASC")
+}
+
 fn add_new(issues: &mut Vec<Issue>, found: Vec<Issue>) {
     let mut have: HashSet<String> = issues.iter().map(|issue| issue.key.clone()).collect();
     let new = found
@@ -170,9 +185,18 @@ impl Cx {
         &self.board.column_config.columns
     }
 
-    /// エピックはボードの課題として数えず、子の見出しとしてだけ出す
+    fn is_mine(&self, issue: &Issue) -> bool {
+        let assignee = issue.fields.assignee.as_ref();
+        assignee.is_some_and(|user| user.account_id == self.me.account_id)
+    }
+
+    /// エピックはボードの課題として数えず、進行中のものと、子の見出しとしてだけ出す
     fn is_card(&self, issue: &Issue) -> bool {
         self.config.epics || issue.fields.kind.hierarchy_level <= 0
+    }
+
+    pub fn has_column(&self, status: &Status) -> bool {
+        self.columns().iter().any(|column| column.has(status))
     }
 
     /// 列の上限に数える課題か
@@ -248,12 +272,25 @@ impl IssueTab {
                 self.show(cx, cached);
             }
         }
+        let (board, project) = (cx.board.clone(), cx.project.clone());
         self.is_loading = true;
         let (id, store, cache) = (self.id, cx.store.clone(), self.cache.clone());
         let work = move |client: &Client| {
             let mut snapshot = Snapshot::search(client, jql)?;
             if kind == Kind::Board {
                 let count = snapshot.issues.len();
+                let keys = snapshot.issues.iter().map(|i| &*i.fields.project.key);
+                let others: BTreeSet<&str> = keys
+                    .filter(|key| !key.is_empty() && *key != project)
+                    .collect();
+                let others: Vec<&str> = others.into_iter().collect();
+                let epics = epic_jql(&board, &project, &others);
+                match client.search(&epics, LIMIT) {
+                    Ok((found, _)) => add_new(&mut snapshot.issues, found),
+                    // 検索できなくても、課題の親として取得できるものは出せる
+                    Err(Error::Api { .. }) => {}
+                    Err(error) => return Err(error),
+                }
                 add_ancestors(client, &mut snapshot.issues)?;
                 snapshot.parents = snapshot.issues.split_off(count);
             }
@@ -284,11 +321,12 @@ impl IssueTab {
     }
 
     fn matches(&self, cx: &Cx, issue: &Issue) -> bool {
+        (!self.is_mine(cx) || cx.is_mine(issue)) && self.matches_text(issue)
+    }
+
+    fn matches_text(&self, issue: &Issue) -> bool {
         let fields = &issue.fields;
         let assignee = fields.assignee.as_ref();
-        if self.is_mine(cx) && assignee.is_none_or(|user| user.account_id != cx.me.account_id) {
-            return false;
-        }
         if self.filter.value().is_empty() {
             return true;
         }
@@ -343,6 +381,35 @@ impl IssueTab {
             self.current = self.current.min(self.rows.len().saturating_sub(1));
             self.settle();
         }
+    }
+
+    /// 着手したエピックと、それを出す列。自分の課題だけのときは、自分の課題の親も含める
+    fn started_epics(&self, cx: &Cx) -> Vec<(usize, usize)> {
+        let index: HashMap<&str, usize> = self
+            .issues
+            .iter()
+            .enumerate()
+            .map(|(i, issue)| (&*issue.key, i))
+            .collect();
+        let is_mine = self.is_mine(cx);
+        let mut wanted = HashSet::new();
+        for (i, issue) in self.issues.iter().enumerate() {
+            if is_mine && !cx.is_mine(issue) {
+                continue;
+            }
+            let mut next = Some(i);
+            while let Some(i) = next.filter(|i| wanted.insert(*i)) {
+                let parent = self.issues[i].fields.parent.as_ref();
+                next = parent.and_then(|parent| index.get(&*parent.key)).copied();
+            }
+        }
+        let issues = self.issues.iter().enumerate();
+        let epics = issues.filter(|(i, issue)| {
+            issue.fields.kind.hierarchy_level > 0 && wanted.contains(i) && self.matches_text(issue)
+        });
+        let placed =
+            epics.filter_map(|(i, issue)| Some((i, cx.board.epic_column(&issue.fields.status)?)));
+        placed.collect()
     }
 
     fn matching(&self, cx: &Cx) -> Vec<usize> {
@@ -407,7 +474,13 @@ impl IssueTab {
         let mut rows = Vec::new();
         let mut order: Vec<_> = columns.iter().enumerate().collect();
         order.sort_by_key(|(_, column)| column.rank); // 同じ順位ならJiraの列の順
+        let epics = self.started_epics(cx);
+        let mut has_rest = false;
         for (i, column) in order {
+            if column.rank == DONE && !has_rest {
+                has_rest = true;
+                self.add_rest(cx, &mut rows);
+            }
             let mut count = 0;
             let mut cards = Vec::new();
             for (index, issue) in self.cards().iter().enumerate() {
@@ -432,6 +505,11 @@ impl IssueTab {
             };
             if self.is_mine(cx) || self.is_filtered() {
                 info = format!("{}件  全体 {info}", cards.len());
+            }
+            for (epic, _) in epics.iter().filter(|(_, column)| *column == i) {
+                if !cards.contains(epic) {
+                    cards.push(*epic);
+                }
             }
             let id = format!("col:{i}");
             let is_done = column.rank == DONE;
@@ -463,7 +541,54 @@ impl IssueTab {
                 rows.extend(self.outline(&cards, &format!("{i}/")));
             }
         }
+        if !has_rest {
+            self.add_rest(cx, &mut rows);
+        }
         rows
+    }
+
+    /// Jiraのボードで、どの列にも割り当てられていない状態の課題
+    fn add_rest(&self, cx: &Cx, rows: &mut Vec<Row>) {
+        let issues = self.cards().iter().enumerate();
+        let rest = issues.filter(|(_, issue)| {
+            let status = &issue.fields.status;
+            let is_epic = !cx.is_card(issue) || cx.board.epic_column(status).is_some();
+            !cx.has_column(status)
+                && !status.is_done()
+                && !(issue.fields.kind.hierarchy_level > 0 && is_epic)
+        });
+        let rest: Vec<usize> = rest.map(|(index, _)| index).collect();
+        // 列の設定を取得する前は、どの状態にも列がない
+        if rest.is_empty() || cx.columns().is_empty() {
+            return;
+        }
+        let shown = rest
+            .iter()
+            .filter(|i| self.matches(cx, &self.issues[**i]))
+            .copied()
+            .collect::<Vec<_>>();
+        let info = if self.is_mine(cx) || self.is_filtered() {
+            format!("{}件  全体 {}", shown.len(), rest.len())
+        } else {
+            rest.len().to_string()
+        };
+        let id = String::from("col:rest");
+        let is_closed = !self.toggled.contains(&id) && !self.is_filtered();
+        if rows.last().is_some_and(|row| row.issue.is_some()) {
+            rows.push(Row::default());
+        }
+        rows.push(Row {
+            id,
+            title: "ボードの列にない状態".into(),
+            info,
+            mark: if is_closed { "+" } else { "-" },
+            is_selectable: is_closed && !shown.is_empty(),
+            color: TEXT,
+            ..Row::default()
+        });
+        if !is_closed {
+            rows.extend(self.outline(&shown, "rest/"));
+        }
     }
 
     pub fn selected(&self) -> Option<&Issue> {
@@ -749,7 +874,10 @@ impl IssueTab {
             };
             let line = match row.issue.map(|index| &self.issues[index]) {
                 None => heading_line(row, bg),
-                Some(issue) => issue_line(row, issue, bg, w >= 50, key_width, kind_width),
+                Some(issue) => {
+                    let has_column = self.kind == Kind::List || cx.has_column(&issue.fields.status);
+                    issue_line(row, issue, bg, w >= 50, key_width, kind_width, has_column)
+                }
             };
             canvas.line(top + y, &line);
             if is_current {
@@ -807,6 +935,7 @@ fn issue_line(
     is_wide: bool,
     key_width: usize,
     kind_width: usize,
+    has_column: bool,
 ) -> Line {
     let (text, dim) = (on(bg), on(bg).fg(DIM));
     let fields = &issue.fields;
@@ -816,16 +945,16 @@ fn issue_line(
     let key = seg(dim, key);
     if row.is_context {
         let line = Line::new(bg, vec![key, kind, seg(dim, &fields.summary)]);
-        // エピックより下の親は別の列や別の担当にあるので、状態を添える
-        return if fields.kind.hierarchy_level > 0 {
-            line
-        } else {
-            line.right(vec![seg(dim, fit(&fields.status.name, 10))])
-        };
+        // 親は別の列にあることが多いので、状態を添える
+        return line.right(vec![seg(dim, fit(&fields.status.name, 10))]);
     }
     let mut priority = priority_seg(fields.priority.as_ref(), bg);
     priority.text = pad(&priority.text, 2) + " ";
     let line = Line::new(bg, vec![key, kind, priority, seg(text, &fields.summary)]);
+    if !has_column {
+        // 見出しから状態が分からないので、代わりに添える
+        return line.right(vec![seg(dim, fit(&fields.status.name, 10))]);
+    }
     if !is_wide {
         return line;
     }

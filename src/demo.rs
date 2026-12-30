@@ -146,6 +146,8 @@ pub struct State {
     views: usize,
     /// すべての接続を失敗させる
     pub is_down: bool,
+    /// ボードのフィルターがエピックを除く
+    pub hides_epics: bool,
     /// 利用者がプロジェクトの管理者ではない
     pub is_read_only: bool,
     /// 受けたリクエストの`METHOD パス`
@@ -524,9 +526,10 @@ impl State {
                 (200, json!({ "isLast": true, "values": [board_json()] }))
             }
             ("GET", ["agile", "1.0", "board", _]) => (200, board_json()),
-            ("GET", ["api", "3", "status"]) => {
+            ("GET", ["api", "3", "project", _, "statuses"]) => {
                 let statuses = STATUSES.iter().map(|status| status_json(status.0));
-                (200, statuses.collect())
+                let kind = json!({ "name": "タスク", "statuses": statuses.collect::<Value>() });
+                (200, json!([kind]))
             }
             ("GET", ["agile", "1.0", "board", _, "configuration"]) => {
                 let column = |name: &str, max: Option<u32>, ids: &[&str]| {

@@ -427,6 +427,28 @@ pub struct BoardConfig {
     pub column_config: ColumnConfig,
 }
 
+impl BoardConfig {
+    /// 着手したエピックを出す列。未着手か完了なら`None`
+    pub fn epic_column(&self, status: &Status) -> Option<usize> {
+        let columns = &self.column_config.columns;
+        // 作業タイプごとに状態が違うと、エピックの状態は列にないことがある。同じ名前の列で補う
+        let own = columns
+            .iter()
+            .position(|column| column.has(status))
+            .or_else(|| columns.iter().position(|column| column.name == status.name));
+        if status.is_done() || own.is_some_and(|i| columns[i].rank == DONE) {
+            return None;
+        }
+        // 独自の状態は、カテゴリが未着手のままのことがある。最初の列を出ていれば、着手とみなす
+        if let Some(i) = own.filter(|i| *i > 0 || columns[*i].rank == 0) {
+            return Some(i);
+        }
+        let is_started = status.category.key == "indeterminate";
+        let first = columns.iter().position(|column| column.rank == 0);
+        first.filter(|_| is_started)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct StatusCount {
@@ -920,19 +942,46 @@ impl Client {
         self.get(format!("/rest/agile/1.0/board/{id}"), vec![])
     }
 
-    pub fn board_config(&self, id: i64) -> Result<BoardConfig> {
+    /// ボードの設定。`project`は、列の並び順を決める状態のカテゴリを調べるのに使う
+    pub fn board_config(&self, id: i64, project: &str) -> Result<BoardConfig> {
         let path = format!("/rest/agile/1.0/board/{id}/configuration");
         let mut config: BoardConfig = self.get(path, vec![])?;
         // 列の設定には状態のIDしかない。取得できなくても、列の並びが推測になるだけ
-        let statuses: Vec<Status> = self
-            .get("/rest/api/3/status".into(), vec![])
-            .unwrap_or_default();
+        let mut statuses = self.project_statuses(project).unwrap_or_default();
         let columns = &mut config.column_config.columns;
+        let is_known = |id: &str| {
+            let mut found = statuses.iter().filter(|status| status.id == id);
+            found.any(|status| !status.category.key.is_empty())
+        };
+        // 全体の一覧には、チーム管理プロジェクトの状態が含まれないことがある
+        if !columns
+            .iter()
+            .flat_map(|c| &c.statuses)
+            .all(|s| is_known(&s.id))
+        {
+            let all: Result<Vec<Status>> = self.get("/rest/api/3/status".into(), vec![]);
+            statuses.extend(all.unwrap_or_default());
+        }
         let count = columns.len();
         for (i, column) in columns.iter_mut().enumerate() {
             column.set_rank(&statuses, i == 0, i + 1 == count);
         }
         Ok(config)
+    }
+
+    /// プロジェクトの、すべての作業タイプの状態
+    fn project_statuses(&self, project: &str) -> Result<Vec<Status>> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Kind {
+            statuses: Vec<Status>,
+        }
+        if project.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = format!("/rest/api/3/project/{}/statuses", escape(project));
+        let kinds: Vec<Kind> = self.get(path, vec![])?;
+        Ok(kinds.into_iter().flat_map(|kind| kind.statuses).collect())
     }
 
     /// `released`か`unreleased`のバージョンと、課題の件数
@@ -1091,7 +1140,7 @@ mod tests {
 
     #[test]
     fn ranks_columns_by_category() {
-        let board = |has_statuses: bool| {
+        let board = |known: &'static str| {
             let client = Client::new(Fake(
                 Arc::default(),
                 Box::new(move |_, request| {
@@ -1101,7 +1150,13 @@ mod tests {
                         json!({"name": name, "statuses": ids})
                     };
                     match &*request.path {
-                        "/rest/api/3/status" if has_statuses => (
+                        "/rest/api/3/project/T/statuses" if known == "project" => (
+                            200,
+                            json!([{"name": "Task", "statuses": [
+                                status("1", "new"), status("2", "new"), status("3", "indeterminate"),
+                            ]}, {"name": "Epic", "statuses": [status("4", "done"), status("5", "done")]}]),
+                        ),
+                        "/rest/api/3/status" if known == "all" => (
                             200,
                             json!([
                                 status("1", "new"),
@@ -1111,7 +1166,9 @@ mod tests {
                                 status("5", "done"),
                             ]),
                         ),
-                        "/rest/api/3/status" => (403, json!({})),
+                        path if path.ends_with("status") || path.ends_with("statuses") => {
+                            (403, json!({}))
+                        }
                         _ => (
                             200,
                             json!({"columnConfig": {"columns": [
@@ -1122,11 +1179,12 @@ mod tests {
                     }
                 }),
             ));
-            let columns = client.board_config(1).unwrap().column_config.columns;
+            let columns = client.board_config(1, "T").unwrap().column_config.columns;
             columns.iter().map(|column| column.rank).collect::<Vec<_>>()
         };
-        assert_eq!(board(true), [1, 1, 0, 2]);
-        assert_eq!(board(false), [1, 0, 0, 2]);
+        assert_eq!(board("project"), [1, 1, 0, 2]);
+        assert_eq!(board("all"), [1, 1, 0, 2]);
+        assert_eq!(board("none"), [1, 0, 0, 2]);
     }
 
     #[test]

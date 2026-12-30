@@ -334,6 +334,7 @@ fn keep_draft(cx: &mut Cx, text: &str, error: &Error) {
 pub fn shift_column(cx: &mut Cx, issue: &Issue, is_right: bool) {
     let status = &issue.fields.status;
     let Some(from) = cx.columns().iter().position(|column| column.has(status)) else {
+        cx.warn("ボードの列にない状態です。t で変えられます");
         return;
     };
     let to = if is_right {
