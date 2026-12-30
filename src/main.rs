@@ -163,7 +163,17 @@ fn check(client: &Client, config: &Config) -> Result<()> {
                 let project = &issue.fields.project.key;
                 report(
                     "課題の詳細",
-                    client.detail(&issue.key).map(|_| String::new()),
+                    client.detail(&issue.key).map(|detail| {
+                        let mut shown: Vec<_> = detail.names.values().collect();
+                        shown.retain(|name| config.has_preview_field(name));
+                        shown.sort();
+                        shown.dedup();
+                        if shown.is_empty() {
+                            format!("{} には、一覧の下に出すフィールドがない", issue.key)
+                        } else {
+                            format!("{} の一覧の下に出すフィールド {shown:?}", issue.key)
+                        }
+                    }),
                 );
                 report(
                     "状態の遷移",

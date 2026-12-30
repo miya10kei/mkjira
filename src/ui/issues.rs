@@ -825,15 +825,14 @@ impl IssueTab {
                 }
                 None => "課題がありません".into(),
             };
-            return canvas.lines(
-                top,
-                bottom,
-                &paragraph(on(BASE).fg(DIM), &message, w - 2),
-                BASE,
-            );
+            return canvas.frame((top, bottom), BASE, |canvas, top, bottom| {
+                let lines = paragraph(on(BASE).fg(DIM), &message, canvas.width() - 2);
+                canvas.lines(top, bottom, &lines, BASE);
+            });
         }
         let h = bottom - top;
-        let count = self.rows.len();
+        // 一覧の枠も含めた行数
+        let count = self.rows.len() + canvas.frame_rows();
         let mut preview_height = 0;
         if self.has_preview && !self.is_filtering && h >= 20 {
             preview_height = (h * 2 / 5).min(18);
@@ -841,8 +840,18 @@ impl IssueTab {
                 preview_height = (h - count.max(h / 3) - 1).min(h * 3 / 5);
             }
         }
-        let list_height = h - preview_height;
-        self.top = scroll(self.top, self.current, count, list_height);
+        let list_bottom = bottom - preview_height;
+        canvas.frame((top, list_bottom), BASE, |canvas, top, bottom| {
+            self.draw_rows(cx, canvas, top, bottom);
+        });
+        if preview_height > 0 {
+            preview::draw(cx, canvas, self.selected(), list_bottom, bottom);
+        }
+    }
+
+    fn draw_rows(&mut self, cx: &Cx, canvas: &mut Canvas, top: usize, bottom: usize) {
+        let list_height = bottom - top;
+        self.top = scroll(self.top, self.current, self.rows.len(), list_height);
         // 列や枝の最初の課題を選んだときに、見出しと親が隠れないようにする
         if self.current == self.top {
             while self.top > 0
@@ -876,16 +885,21 @@ impl IssueTab {
                 None => heading_line(row, bg),
                 Some(issue) => {
                     let has_column = self.kind == Kind::List || cx.has_column(&issue.fields.status);
-                    issue_line(row, issue, bg, w >= 50, key_width, kind_width, has_column)
+                    issue_line(
+                        row,
+                        issue,
+                        bg,
+                        canvas.width() >= 48,
+                        key_width,
+                        kind_width,
+                        has_column,
+                    )
                 }
             };
             canvas.line(top + y, &line);
             if is_current {
                 canvas.put(0, top + y, 1, accent(bg), ">");
             }
-        }
-        if preview_height > 0 {
-            preview::draw(cx, canvas, self.selected(), top + list_height, bottom);
         }
     }
 }

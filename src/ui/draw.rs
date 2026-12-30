@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     adf::{self, LineKind},
+    config::Border,
     jira::{IssueType, Priority, Status, User},
 };
 
@@ -17,6 +18,8 @@ pub const BASE: Color = Color::Rgb(0x1b, 0x1e, 0x2b);
 pub const PANEL: Color = Color::Rgb(0x23, 0x27, 0x38);
 pub const BAR: Color = Color::Rgb(0x2b, 0x30, 0x45);
 pub const SELECT: Color = Color::Rgb(0x36, 0x40, 0x64);
+/// 枠線
+pub const EDGE: Color = Color::Rgb(0x6b, 0x73, 0x94);
 pub const TEXT: Color = Color::Rgb(0xdd, 0xe1, 0xee);
 pub const SOFT: Color = Color::Rgb(0xc3, 0xc8, 0xd8);
 pub const DIM: Color = Color::Rgb(0x9a, 0xa1, 0xba);
@@ -136,6 +139,7 @@ pub struct Line {
     pub bg: Color,
     pub left: Vec<Seg>,
     pub right: Vec<Seg>,
+    is_section: bool,
 }
 
 impl Line {
@@ -144,7 +148,15 @@ impl Line {
             bg,
             left,
             right: Vec::new(),
+            is_section: false,
         }
+    }
+
+    /// まとまりの見出し。枠があれば、枠につながる横線で区切る
+    pub fn section(style: Style, title: impl Into<String>) -> Self {
+        let mut line = Self::text(bold(style), title);
+        line.is_section = true;
+        line
     }
 
     pub fn blank(bg: Color) -> Self {
@@ -170,11 +182,65 @@ pub fn paragraph(style: Style, text: &str, max: usize) -> Vec<Line> {
 pub struct Canvas<'a> {
     pub buffer: &'a mut Buffer,
     pub cursor: Option<(u16, u16)>,
+    pub border: Border,
+    /// 描く範囲の左右に空ける桁数。枠の中では1
+    inset: usize,
 }
 
-impl Canvas<'_> {
+impl<'a> Canvas<'a> {
+    pub fn new(buffer: &'a mut Buffer) -> Self {
+        Self {
+            buffer,
+            cursor: None,
+            border: Border::None,
+            inset: 0,
+        }
+    }
+
     pub fn width(&self) -> usize {
-        self.buffer.area.width.into()
+        usize::from(self.buffer.area.width) - self.inset * 2
+    }
+
+    /// 枠の上下の線に使う行数。画面が小さければ、枠を付けない
+    pub fn frame_rows(&self) -> usize {
+        let is_small = self.buffer.area.width < 30 || self.height() < 20;
+        if self.border == Border::None || is_small {
+            0
+        } else {
+            2
+        }
+    }
+
+    /// `top`から`bottom`の手前までを枠で囲み、`draw`に中の範囲を渡す
+    pub fn frame(
+        &mut self,
+        (top, bottom): (usize, usize),
+        bg: Color,
+        draw: impl FnOnce(&mut Self, usize, usize),
+    ) {
+        if self.frame_rows() == 0 || bottom - top < 3 {
+            return draw(self, top, bottom);
+        }
+        let [across, down, corners @ ..] = match self.border {
+            Border::Ascii => ["-", "|", "+", "+", "+", "+"],
+            _ => ["─", "│", "┌", "┐", "└", "┘"],
+        };
+        let (right, style) = (self.width() - 1, on(bg).fg(EDGE));
+        for (y, left, end) in [
+            (top, corners[0], corners[1]),
+            (bottom - 1, corners[2], corners[3]),
+        ] {
+            let text = format!("{left}{}{end}", across.repeat(right - 1));
+            self.line(y, &Line::blank(bg));
+            self.put(0, y, right + 1, style, &text);
+        }
+        for y in top + 1..bottom - 1 {
+            self.put(0, y, 1, style, down);
+            self.put(right, y, 1, style, down);
+        }
+        self.inset = 1;
+        draw(self, top + 1, bottom - 1);
+        self.inset = 0;
     }
 
     pub fn height(&self) -> usize {
@@ -190,8 +256,46 @@ impl Canvas<'_> {
         let text = fit(text, max);
         let (end, _) = self
             .buffer
-            .set_stringn(x as u16, y as u16, text, max, style);
-        usize::from(end) - x
+            .set_stringn((x + self.inset) as u16, y as u16, text, max, style);
+        usize::from(end) - self.inset - x
+    }
+
+    fn section(&mut self, y: usize, line: &Line) {
+        let mut line = line.clone();
+        line.is_section = false;
+        if self.border == Border::None {
+            line.bg = BAR;
+            for part in line.left.iter_mut().chain(&mut line.right) {
+                part.style = part.style.bg(BAR);
+            }
+            return self.line(y, &line);
+        }
+        let [left, across, right] = match self.border {
+            Border::Ascii => ["+", "-", "+"],
+            _ => ["├", "─", "┤"],
+        };
+        let (w, style) = (self.width(), on(line.bg).fg(EDGE));
+        for parts in [&mut line.left, &mut line.right] {
+            if !parts.is_empty() {
+                parts.insert(0, seg(style, " "));
+                parts.push(seg(style, " "));
+            }
+        }
+        self.line(y, &line);
+        // 文字のないところを、線で埋める
+        let used: usize = line.left.iter().map(|s| width(&clean(&s.text))).sum();
+        let right_used: usize = line.right.iter().map(|s| width(&clean(&s.text))).sum();
+        let has_right = right_used > 0 && right_used + 2 < w;
+        let end = w - 1 - if has_right { right_used } else { 0 };
+        self.put(0, y, 1, style, across);
+        self.put(w - 1, y, 1, style, across);
+        let from = (1 + used).min(end);
+        self.put(from, y, end - from, style, &across.repeat(end - from));
+        if self.inset > 0 {
+            let y = y as u16;
+            self.buffer.set_string(0, y, left, style);
+            self.buffer.set_string((w + 1) as u16, y, right, style);
+        }
     }
 
     pub fn line(&mut self, y: usize, line: &Line) {
@@ -199,8 +303,11 @@ impl Canvas<'_> {
         if y >= self.height() {
             return;
         }
+        if line.is_section {
+            return self.section(y, line);
+        }
         for x in 0..w {
-            let cell = &mut self.buffer[(x as u16, y as u16)];
+            let cell = &mut self.buffer[((x + self.inset) as u16, y as u16)];
             cell.reset();
             cell.set_style(on(line.bg));
         }
@@ -233,7 +340,7 @@ impl Canvas<'_> {
     }
 
     pub fn place_cursor(&mut self, x: usize, y: usize) {
-        let x = x.min(self.width().saturating_sub(1));
+        let x = x.min(self.width().saturating_sub(1)) + self.inset;
         self.cursor = Some((x as u16, y as u16));
     }
 

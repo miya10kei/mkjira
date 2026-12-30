@@ -15,6 +15,17 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::jira::{Client, Http};
 
+/// 一覧と詳細を囲む線
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Border {
+    #[default]
+    Line,
+    /// 罫線を2桁の幅で描く端末のために、ASCIIだけで描く
+    Ascii,
+    None,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -28,6 +39,8 @@ struct File {
     done_days: Option<u32>,
     refresh: Option<String>,
     cache: Option<bool>,
+    border: Border,
+    preview_fields: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -47,6 +60,14 @@ pub struct Config {
     pub done_days: u32,
     pub refresh: Option<Duration>,
     pub cache: bool,
+    pub border: Border,
+    /// ボード下の詳細に出すフィールドの名前
+    pub preview_fields: Vec<String>,
+}
+
+fn default_preview_fields() -> Vec<String> {
+    // 標準の「環境」の名前は、Jiraの言語によって変わる
+    ["Flagged", "環境", "Environment"].map(String::from).into()
 }
 
 pub const TEMPLATE: &str = r#"# mkjira の設定
@@ -70,6 +91,10 @@ email = "you@example.com"
 # done_days = 14     # 完了した課題をボードに残す日数
 # refresh   = "5m"   # 表示中のタブの自動更新。"0" で止める
 # cache     = true   # 課題を手元に保存し、起動直後とオフライン時に表示する
+# border    = "line" # 一覧と詳細の枠。罫線がずれる端末では "ascii"、枠なしは "none"
+
+# ボード下の詳細に、値があるときだけ出すフィールド。Jiraでの名前で指定する
+# preview_fields = ["Flagged", "環境", "Environment"]
 "#;
 
 pub fn path() -> PathBuf {
@@ -125,6 +150,8 @@ impl Config {
             done_days: 14,
             refresh: Some(Duration::from_secs(300)),
             cache: false,
+            border: Border::default(),
+            preview_fields: default_preview_fields(),
         }
     }
 
@@ -183,8 +210,15 @@ impl Config {
             done_days: file.done_days.filter(|days| *days > 0).unwrap_or(14),
             refresh,
             cache: file.cache.unwrap_or(true),
+            border: file.border,
+            preview_fields: file.preview_fields.unwrap_or_else(default_preview_fields),
         };
         Ok((config, file.token_command))
+    }
+
+    pub fn has_preview_field(&self, name: &str) -> bool {
+        let mut names = self.preview_fields.iter();
+        names.any(|wanted| wanted.to_lowercase() == name.to_lowercase())
     }
 
     pub fn client(&self) -> Client {

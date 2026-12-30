@@ -9,7 +9,7 @@ use ratatui::{buffer::Buffer, layout::Rect};
 
 use super::*;
 use crate::{
-    config::tests::temp_dir,
+    config::{Border, tests::temp_dir},
     demo::{self, Demo},
 };
 
@@ -81,13 +81,20 @@ impl Screen {
         }
     }
 
+    /// 枠の左右の線を除いた画面
     fn text(&mut self) -> String {
+        let screen = self.raw();
+        let lines = screen.lines().map(|line| {
+            let inside = line.strip_prefix('│').and_then(|l| l.strip_suffix('│'));
+            inside.unwrap_or(line).to_owned() + "\n"
+        });
+        lines.collect()
+    }
+
+    fn raw(&mut self) -> String {
         let (w, h) = self.size;
         let mut buffer = Buffer::empty(Rect::new(0, 0, w, h));
-        self.app.draw(&mut Canvas {
-            buffer: &mut buffer,
-            cursor: None,
-        });
+        self.app.draw(&mut Canvas::new(&mut buffer));
         let mut out = String::new();
         for y in 0..h {
             let mut x = 0;
@@ -168,7 +175,7 @@ fn board_shows_columns_limits_and_preview() {
         "APPカンバン",
     ]);
     s.select("APP-412");
-    s.want(&["メールが2通届く。", "コメント 3件中の最新"]);
+    s.want(&["メールが2通届く。", "最新のコメント  全3件"]);
     s.keys(&["/", "webhook", "enter"]);
     s.want(&["APP-391"]);
     s.want_not(&["APP-405"]);
@@ -181,8 +188,8 @@ fn board_nests_cards_under_parents_in_each_column() {
     s.want(&[
         ">APP-300 エピ !  決済基盤の刷新", // 進行中のエピック
         "\n   APP-391 タス !",
-        "\n APP-300 エピ 決済基盤の刷新                         進行中",
-        "\n   APP-412 バグ 決済完了メールが二重に送信される     進行中", // 別の列にある親
+        "\n APP-300 エピ 決済基盤の刷新                       進行中",
+        "\n   APP-412 バグ 決済完了メールが二重に送信される   進行中", // 別の列にある親
         "\n     APP-414 サブ ",
     ]);
     assert_eq!(s.text().matches(" APP-300 エピ").count(), 2);
@@ -304,7 +311,7 @@ fn board_reports_statuses_without_a_column() {
     s.keys(&["G", "k", "enter"]);
     s.want(&[
         "- ボードの列にない状態",
-        ">APP-377 バグ !! iOS 19でログイン後に白画面になる      保留",
+        ">APP-377 バグ !! iOS 19でログイン後に白画面になる    保留",
     ]);
     s.keys(&["L"]);
     s.want(&["t で変えられます"]);
@@ -340,7 +347,7 @@ fn board_starts_with_my_issues_and_only_work_in_progress_open() {
     s.want(&[
         "- 進行中  2件  全体 3/4",
         "- レビュー中  1件  全体 2/2 上限",
-        "\n                                                            \n + 未着手", // 列の境目
+        "\n                                                          \n + 未着手", // 列の境目
         "+ 完了  2件  全体 5",
         "APPカンバン  6件  自分のみ",
     ]);
@@ -389,6 +396,48 @@ fn preview_is_fetched_once() {
 }
 
 #[test]
+fn frames_the_list_and_the_details() {
+    let mut s = start(60, 52);
+    s.keys(&["j"]);
+    let line = "─".repeat(58);
+    let screen = s.raw();
+    assert_eq!(screen.matches(&format!("┌{line}┐")).count(), 2, "{screen}");
+    assert_eq!(screen.matches(&format!("└{line}┘")).count(), 2, "{screen}");
+    let section = |title: &str| format!("├─ {title} {}┤", "─".repeat(55 - width(title)));
+    assert!(screen.contains(&section("説明")), "{screen}");
+    assert!(screen.contains(&section("最新のコメント  全3件")));
+    s.keys(&["enter"]);
+    let screen = s.raw();
+    for title in ["基本情報", "関連", "説明", "コメント 3"] {
+        assert!(screen.contains(&section(title)), "{title}\n{screen}");
+    }
+
+    // 罫線を2桁の幅で描く端末でも、ずれないようにする
+    s.app.cx.config.border = Border::Ascii;
+    let screen = s.raw();
+    assert!(!screen.contains(['─', '│', '├']), "{screen}");
+    assert!(screen.contains("+- 説明 ---"));
+    s.app.cx.config.border = Border::None;
+    s.want(&["\n 説明  "]);
+    s.want_not(&["---", "| "]);
+    s.keys(&["q"]);
+    s.want(&["\n - 進行中", "\n 説明  "]);
+}
+
+#[test]
+fn preview_shows_chosen_fields() {
+    let mut s = start(60, 52);
+    s.keys(&["j"]);
+    s.want(&["\n Flagged Impediment  環境 iOS 19  "]);
+    s.want_not(&["顧客影響"]);
+    s.app.cx.previews.clear();
+    s.app.cx.config.preview_fields = vec!["flagged".into(), "原因分類".into(), "QA担当".into()];
+    s.keys(&["k", "j"]);
+    s.want(&["\n Flagged Impediment  QA担当 高橋 凛  "]);
+    s.want_not(&["原因分類"]);
+}
+
+#[test]
 fn draws_at_any_size() {
     let mut s = start(40, 40);
     s.want(&["APP-412 バグ !!"]);
@@ -408,7 +457,7 @@ fn draws_at_any_size() {
 
 #[test]
 fn transition_asks_for_required_fields() {
-    let mut s = start(60, 46);
+    let mut s = start(60, 52);
     s.select("APP-405");
     s.keys(&["t"]);
     s.want(&[
@@ -456,7 +505,7 @@ fn has_three_tabs_that_show_issue_types() {
     let mut s = start(60, 46);
     s.want(&[" 1 ボード  2 リリース  3 最近 "]);
     s.select("APP-412");
-    s.want(&["\n バグ  佐藤 "]); // プレビューには正式な名前
+    s.want(&["\n バグ  進行中  担当 佐藤 "]); // プレビューには正式な名前
     s.keys(&["3"]);
     s.want(&["APP-412 バグ !!", "件"]);
 }
@@ -467,18 +516,17 @@ fn detail_shows_and_edits_every_field() {
     s.select("APP-412");
     s.keys(&["enter"]);
     s.want(&[
-        "バグのフィールド 5",
+        "バグのフィールド 6",
         "顧客影響",
         "本番",
         "高橋 凛",
-        "原因分類",
-        "未入力",
         "[x] APP-413",
         "OPS-88 ブロック中",
         "コメント 3",
     ]);
+    s.want_not(&["原因分類", "未入力"]);
     s.keys(&["f"]);
-    s.want(&["共通", "バグのフィールド", "表示のみ"]);
+    s.want(&["共通", "バグのフィールド", "表示のみ", "原因分類", "未入力"]);
     s.edit("customfield_4");
     s.keys(&["環境", "enter"]);
     s.want(&["「原因分類」を保存しました", "環境差異"]);

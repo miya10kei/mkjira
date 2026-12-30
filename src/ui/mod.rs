@@ -616,6 +616,7 @@ impl App {
     fn draw(&mut self, canvas: &mut Canvas) {
         let (w, h) = (canvas.width(), canvas.height());
         self.cx.size = (w, h);
+        canvas.border = self.cx.config.border;
         if w < 20 || h < 8 {
             return canvas.lines(0, h, &[Line::text(on(BASE), "画面が小さすぎます")], BASE);
         }
@@ -679,7 +680,7 @@ impl App {
             x += canvas.put(x, 0, w - x, style, label);
         }
         let mut top = 1;
-        if h >= 30 {
+        if h >= 30 && canvas.frame_rows() == 0 {
             canvas.line(1, &Line::blank(BASE));
             top = 2;
         }

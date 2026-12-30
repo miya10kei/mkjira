@@ -507,6 +507,9 @@ pub struct JqlWords {
 }
 
 /// 値がないか、空かどうか
+/// 数が多くなる項目を除いた、すべてのフィールド
+const ALL_FIELDS: &str = "*all,-comment,-worklog,-attachment";
+
 pub fn is_empty(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -760,12 +763,32 @@ impl Client {
         }
     }
 
-    pub fn issue(&self, key: &str, with_description: bool) -> Result<Issue> {
-        let mut fields = LIST_FIELDS.join(",");
-        if with_description {
-            fields += ",description";
+    pub fn issue(&self, key: &str) -> Result<Issue> {
+        self.get(issue_path(key, ""), vec![("fields", LIST_FIELDS.join(","))])
+    }
+
+    /// 本文と、`names`の名前のフィールドのうち値があるもの
+    pub fn preview(&self, key: &str, names: &[String]) -> Result<(Value, Vec<(String, Value)>)> {
+        let mut query = vec![("fields", "description".into())];
+        if !names.is_empty() {
+            // IDはサイトやプロジェクトごとに違うので、名前と一緒にすべて取得する
+            query = vec![("fields", ALL_FIELDS.into()), ("expand", "names".into())];
         }
-        self.get(issue_path(key, ""), vec![("fields", fields)])
+        let mut issue: Value = self.get(issue_path(key, ""), query)?;
+        let ids: HashMap<String, String> = from_value(issue["names"].take())?;
+        let mut found = Vec::new();
+        for wanted in names {
+            let ids = ids
+                .iter()
+                .filter(|(_, name)| name.to_lowercase() == wanted.to_lowercase());
+            for (id, name) in ids {
+                let value = issue["fields"][id].take();
+                if !is_empty(&value) {
+                    found.push((name.clone(), value));
+                }
+            }
+        }
+        Ok((issue["fields"]["description"].take(), found))
     }
 
     pub fn detail(&self, key: &str) -> Result<Detail> {
@@ -777,7 +800,7 @@ impl Client {
         let mut value: Value = self.get(
             issue_path(key, ""),
             vec![
-                ("fields", "*all,-comment,-worklog,-attachment".into()),
+                ("fields", ALL_FIELDS.into()),
                 ("expand", "names,schema,editmeta".into()),
             ],
         )?;

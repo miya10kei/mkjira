@@ -301,24 +301,35 @@ impl ReleaseTab {
     }
 
     pub fn draw(&mut self, _cx: &Cx, canvas: &mut Canvas, top: usize, bottom: usize) {
-        let w = canvas.width();
         if self.at.is_none() && self.open.is_empty() {
             let error = self.error.as_ref().map(ToString::to_string);
             let message = error.unwrap_or_else(|| "読み込み中".into());
-            return canvas.lines(
-                top,
-                bottom,
-                &paragraph(on(BASE).fg(DIM), &message, w - 2),
-                BASE,
-            );
+            return canvas.frame((top, bottom), BASE, |canvas, top, bottom| {
+                let lines = paragraph(on(BASE).fg(DIM), &message, canvas.width() - 2);
+                canvas.lines(top, bottom, &lines, BASE);
+            });
         }
         let h = bottom - top;
-        let rows = self.rows();
         let list_height = if h < 14 {
             h
         } else {
-            (rows.len() + 1).min(h / 2)
+            (self.rows().len() + 1 + canvas.frame_rows()).min(h / 2)
         };
+        let list_bottom = top + list_height;
+        canvas.frame((top, list_bottom), BASE, |canvas, top, bottom| {
+            self.draw_rows(canvas, top, bottom);
+        });
+        if list_bottom < bottom {
+            canvas.frame((list_bottom, bottom), PANEL, |canvas, top, bottom| {
+                let lines = self.detail(canvas.width(), bottom - top);
+                canvas.lines(top, bottom, &lines, PANEL);
+            });
+        }
+    }
+
+    fn draw_rows(&mut self, canvas: &mut Canvas, top: usize, bottom: usize) {
+        let (w, list_height) = (canvas.width(), bottom - top);
+        let rows = self.rows();
         let first = match self.current {
             1 => 0, // 最初の見出しも見えるようにする
             current => scroll(self.top, current, rows.len(), list_height),
@@ -340,18 +351,10 @@ impl ReleaseTab {
                 Row::Version(_) => BASE,
                 _ => PANEL,
             };
-            canvas.line(top + y, &self.row_line(*row, bg, w >= 50, name_width));
+            canvas.line(top + y, &self.row_line(*row, bg, w >= 48, name_width));
             if is_current {
                 canvas.put(0, top + y, 1, accent(bg), ">");
             }
-        }
-        if list_height < h {
-            canvas.lines(
-                top + list_height,
-                bottom,
-                &self.detail(w, h - list_height),
-                PANEL,
-            );
         }
         self.top = first;
     }
@@ -441,14 +444,13 @@ impl ReleaseTab {
                 out.push(Line::text(dim, label));
             }
         }
-        out.push(Line::blank(PANEL));
         let mut description = Vec::new();
         if !version.description.is_empty() {
             let lines = version
                 .description
                 .lines()
                 .flat_map(|line| paragraph(text, line, w - 2));
-            description = vec![Line::blank(PANEL), Line::text(bold(text), "説明")];
+            description = vec![Line::section(accent(PANEL), "説明")];
             description.extend(lines.take(3));
         }
         match self.issues.get(&version.id) {
@@ -479,8 +481,8 @@ fn issue_summary(issues: &[Issue], has_more: bool, w: usize, room: usize) -> Vec
             return 0;
         }
         let more = if has_more { "+" } else { "" };
-        out.push(Line::text(
-            bold(text.fg(color)),
+        out.push(Line::section(
+            text.fg(color),
             format!("{title} {}{more}", issues.len()),
         ));
         for (i, issue) in issues.iter().enumerate() {
@@ -491,7 +493,7 @@ fn issue_summary(issues: &[Issue], has_more: bool, w: usize, room: usize) -> Vec
             let fields = &issue.fields;
             let key = seg(dim, format!("{} ", issue.key));
             let mut line = Line::new(PANEL, vec![key, seg(text, &fields.summary)]);
-            if w >= 50 {
+            if w >= 48 {
                 let status = pad(&fields.status.name, status_width) + " ";
                 line.right = vec![
                     seg(text.fg(status_color(&fields.status)), status),
