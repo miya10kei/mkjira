@@ -490,14 +490,7 @@ impl App {
         };
         self.tabs = vec![
             add(Kind::Board, "ボード", "", format!("board-issues-{id}")),
-            add(Kind::Tree, "ツリー", "", format!("tree-issues-{id}")),
             Tab::Release(Box::default()),
-            add(
-                Kind::Mine,
-                "自分",
-                "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
-                "mine".into(),
-            ),
             add(
                 Kind::List,
                 "最近",

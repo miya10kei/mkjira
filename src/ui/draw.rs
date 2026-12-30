@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     adf::{self, LineKind},
-    jira::{Priority, Status, User},
+    jira::{IssueType, Priority, Status, User},
 };
 
 pub const BASE: Color = Color::Rgb(0x1b, 0x1e, 0x2b);
@@ -318,6 +318,21 @@ pub fn priority_seg(priority: Option<&Priority>, bg: Color) -> Seg {
     };
     let color = if mark == "-" { DIM } else { ORANGE };
     seg(bold(on(bg).fg(color)), mark)
+}
+
+/// 作業タイプの名前の先頭4桁。独自のタイプもあるので、記号ではなく名前で示す
+pub fn kind_seg(kind: &IssueType, bg: Color) -> Seg {
+    let name = kind.name.to_lowercase();
+    let color = if kind.hierarchy_level > 0 {
+        BLUE
+    } else if kind.subtask {
+        DIM
+    } else if name.contains("バグ") || name.contains("bug") {
+        ORANGE
+    } else {
+        GREEN
+    };
+    seg(on(bg).fg(color), head(&clean(&kind.name), 4))
 }
 
 /// `佐藤 健`を`佐藤`にする
