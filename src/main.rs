@@ -1,18 +1,23 @@
 mod adf;
+mod auth;
 mod config;
 mod demo;
 mod jira;
 mod time;
 mod ui;
 
-use std::path::PathBuf;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
 use anyhow::{Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 
 use config::{Config, Store};
 use demo::Demo;
-use jira::{Client, Http};
+use jira::Client;
 
 /// Jira Cloudの軽量TUI
 #[derive(Parser)]
@@ -30,10 +35,15 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// 接続先とAPIトークンを設定する
+    #[command(subcommand)]
+    Auth(auth::Command),
     /// 設定ファイルのひな形を作る
     Init,
     /// 接続と権限を確認する（読み取りのみ）
     Check,
+    /// シェルの補完スクリプトを出力する（例: source <(mkjira completion zsh)）
+    Completion { shell: Shell },
 }
 
 fn main() -> Result<()> {
@@ -42,15 +52,23 @@ fn main() -> Result<()> {
     if let Some(Command::Init) = args.command {
         config::init(&path)?;
         println!("作成しました: {}", path.display());
+        println!("`mkjira auth login` で、接続先とAPIトークンを設定できます");
         return Ok(());
     }
-    let (config, client, store) = if args.demo {
-        (Config::demo(), Client::new(Demo::new()), Store::default())
+    if let Some(Command::Completion { shell }) = args.command {
+        let mut script = Vec::new();
+        clap_complete::generate(shell, &mut Args::command(), "mkjira", &mut script);
+        return Ok(io::stdout().write_all(&script)?);
+    }
+    if let Some(Command::Auth(command)) = args.command {
+        return auth::run(command, &path);
+    }
+    let (client, config, store) = if args.demo {
+        (Client::new(Demo::new()), Config::demo(), Store::default())
     } else {
         let config = Config::load(&path)?;
-        let http = Http::new(config.api_base(), &config.email, &config.token);
         let store = Store::new(&config.site, config.cache);
-        (config, Client::new(http), store)
+        (config.client(), config, store)
     };
     match args.command {
         Some(Command::Check) => check(&client, &config),

@@ -13,6 +13,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::jira::{Client, Http};
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -33,6 +35,8 @@ pub struct Config {
     pub site: String,
     pub email: String,
     pub token: String,
+    /// トークンの取得元。画面に出す
+    pub token_source: &'static str,
     pub cloud_id: String,
     pub board: i64,
     /// リリースタブの対象。空ならボードのプロジェクト
@@ -49,9 +53,9 @@ pub const TEMPLATE: &str = r#"# mkjira の設定
 site  = "example.atlassian.net"
 email = "you@example.com"
 
-# APIトークンを出力するコマンド。環境変数 MKJIRA_TOKEN があればそちらを使う。
-# 発行: https://id.atlassian.com/manage-profile/security/api-tokens
-token_command = "pass show jira/token"
+# APIトークンは `mkjira auth login` で保存する。
+# パスワードマネージャーから読む場合は、代わりにトークンを出力するコマンドを書く。
+# token_command = "pass show jira/token"
 
 # スコープ付きのAPIトークンを使う場合だけ指定する
 # cloud_id = ""
@@ -78,6 +82,10 @@ fn dir(variable: &str, default: &str) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(default));
     base.join("mkjira")
+}
+
+fn site_dir(variable: &str, default: &str, site: &str) -> PathBuf {
+    dir(variable, default).join(site.replace(['/', ':'], "_"))
 }
 
 fn create_dir(dir: &Path) -> io::Result<()> {
@@ -109,6 +117,7 @@ impl Config {
             site: "demo.atlassian.net".into(),
             email: String::new(),
             token: String::new(),
+            token_source: "",
             cloud_id: String::new(),
             board: 1,
             project: String::new(),
@@ -122,25 +131,30 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = match fs::read_to_string(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => bail!(
-                "設定ファイルがありません: {}\n`mkjira init` でひな形を作れます",
+                "設定ファイルがありません: {}\n`mkjira auth login` で接続先とAPIトークンを設定できます",
                 path.display()
             ),
             text => text.context("設定ファイルを読めません")?,
         };
-        let env_token = env::var("MKJIRA_TOKEN").unwrap_or_default();
-        Self::parse(&text, env_token.trim())
+        let (mut config, token_command) = Self::parse(&text)?;
+        (config.token, config.token_source) = find_token(
+            &env::var("MKJIRA_TOKEN").unwrap_or_default(),
+            &token_path(&config.site),
+            &token_command,
+        )?;
+        Ok(config)
     }
 
-    fn parse(text: &str, env_token: &str) -> Result<Self> {
+    /// トークン以外の設定と、`token_command`
+    fn parse(text: &str) -> Result<(Self, String)> {
         let file: File = toml::from_str(text).context("設定ファイルを読めません")?;
+        if file.site.is_empty() || file.email.is_empty() {
+            bail!("設定ファイルに site と email が必要です");
+        }
         let site = file.site.trim();
         let site = site.strip_prefix("https://").unwrap_or(site);
         let site = site.trim_end_matches('/').to_owned();
-        if site.is_empty() || file.email.is_empty() {
-            bail!("設定ファイルに site と email が必要です");
-        }
-        // 認証情報を別のホストへ送らないよう、ホスト名以外は受け付けない
-        if site.contains(['/', ' ', '@', '?', '#']) {
+        if !is_host(&site) {
             bail!("site はホスト名だけを書いてください: {site:?}");
         }
         if file.cloud_id.contains(['/', ' ', '?', '#']) {
@@ -157,15 +171,11 @@ impl Config {
                     })?,
             ),
         };
-        let token = if env_token.is_empty() {
-            run_token_command(&file.token_command)?
-        } else {
-            env_token.into()
-        };
-        Ok(Self {
+        let config = Self {
             site,
             email: file.email,
-            token,
+            token: String::new(),
+            token_source: "",
             cloud_id: file.cloud_id,
             board: file.board,
             project: file.project,
@@ -173,15 +183,145 @@ impl Config {
             done_days: file.done_days.filter(|days| *days > 0).unwrap_or(14),
             refresh,
             cache: file.cache.unwrap_or(true),
+        };
+        Ok((config, file.token_command))
+    }
+
+    pub fn client(&self) -> Client {
+        let account = Account {
+            site: self.site.clone(),
+            email: self.email.clone(),
+            cloud_id: self.cloud_id.clone(),
+        };
+        account.client(&self.token)
+    }
+}
+
+/// 認証情報を別の場所へ送らないよう、ホスト名（とポート）だけを認める
+pub fn is_host(site: &str) -> bool {
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || ".-:".contains(c);
+    !site.is_empty() && site.chars().all(is_allowed)
+}
+
+fn token_path(site: &str) -> PathBuf {
+    site_dir("XDG_STATE_HOME", ".local/state", site).join("token")
+}
+
+/// `mkjira auth login`で得たトークンを、本人だけが読めるファイルに保存する
+pub fn save_token(site: &str, token: &str) -> Result<PathBuf> {
+    let path = token_path(site);
+    replace_file(&path, token)
+        .with_context(|| format!("トークンを保存できません: {}", path.display()))?;
+    Ok(path)
+}
+
+/// 保存したトークンを消す。なければ`false`
+pub fn delete_token(site: &str) -> Result<bool> {
+    match fs::remove_file(token_path(site)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        result => result.map(|()| true).context("トークンを消せません"),
+    }
+}
+
+/// 環境変数、保存したトークン、`token_command`の順に探す
+fn find_token(env_token: &str, saved: &Path, command: &str) -> Result<(String, &'static str)> {
+    if !env_token.trim().is_empty() {
+        return Ok((env_token.trim().into(), "環境変数 MKJIRA_TOKEN"));
+    }
+    match fs::read_to_string(saved) {
+        Ok(token) if !token.trim().is_empty() => {
+            return Ok((token.trim().into(), "mkjira auth login で保存したトークン"));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(error)
+                .with_context(|| format!("トークンを読めません: {}", saved.display()));
+        }
+        _ => {}
+    }
+    Ok((run_token_command(command)?, "token_command"))
+}
+
+/// 設定ファイルにある接続先。まだなければ空
+#[derive(Debug, Default, PartialEq)]
+pub struct Account {
+    pub site: String,
+    pub email: String,
+    /// スコープ付きトークンの場合だけ
+    pub cloud_id: String,
+}
+
+impl Account {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = match fs::read_to_string(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            text => text.context("設定ファイルを読めません")?,
+        };
+        let file: File = toml::from_str(&text).context("設定ファイルを読めません")?;
+        // ひな形のままの値は、まだ設定していないとみなす
+        let own = |value: String| match &*value {
+            "example.atlassian.net" | "you@example.com" => String::new(),
+            _ => value,
+        };
+        Ok(Self {
+            site: own(file.site),
+            email: own(file.email),
+            cloud_id: file.cloud_id,
         })
     }
 
-    pub fn api_base(&self) -> String {
-        if self.cloud_id.is_empty() {
+    pub fn client(&self, token: &str) -> Client {
+        let base = if self.cloud_id.is_empty() {
             format!("https://{}", self.site)
         } else {
             format!("https://api.atlassian.com/ex/jira/{}", self.cloud_id)
+        };
+        Client::new(Http::new(base, &self.email, token))
+    }
+
+    /// 設定ファイルの接続先だけを書き換える。ほかの設定とコメントは残す
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = match fs::read_to_string(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => TEMPLATE.into(),
+            text => text.context("設定ファイルを読めません")?,
+        };
+        let text = self.apply(&text)?;
+        // 設定ファイルがdotfilesなどへのリンクなら、リンク先を書き換える
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        replace_file(&path, &text)
+            .with_context(|| format!("設定ファイルを書けません: {}", path.display()))
+    }
+
+    fn apply(&self, text: &str) -> Result<String> {
+        let mut lines: Vec<String> = text.lines().map(Into::into).collect();
+        let mut added = Vec::new();
+        for (name, value) in [
+            ("site", &self.site),
+            ("email", &self.email),
+            ("cloud_id", &self.cloud_id),
+        ] {
+            let is_setting = |line: &String| {
+                let rest = line.trim_start().strip_prefix(name);
+                rest.is_some_and(|rest| rest.trim_start().starts_with('='))
+            };
+            // JSONの文字列は、TOMLの文字列としても正しい
+            let line = format!("{name:<5} = {}", serde_json::Value::from(value.as_str()));
+            match lines.iter().position(is_setting) {
+                Some(at) if value.is_empty() => _ = lines.remove(at),
+                Some(at) => lines[at] = line,
+                None if value.is_empty() => {}
+                None => added.push(line),
+            }
         }
+        lines.splice(0..0, added);
+        let text = lines.join("\n") + "\n";
+        // 1行ずつの書き換えでは直せない書き方なら、壊す前に止める
+        let file = toml::from_str::<File>(&text).ok();
+        if file.is_none_or(|file| {
+            (&file.site, &file.email, &file.cloud_id) != (&self.site, &self.email, &self.cloud_id)
+        }) {
+            bail!("設定ファイルを書き換えられません。site と email を手で直してください");
+        }
+        Ok(text)
     }
 }
 
@@ -201,7 +341,7 @@ fn duration(text: &str) -> Option<Duration> {
 
 fn run_token_command(command: &str) -> Result<String> {
     if command.is_empty() {
-        bail!("APIトークンがありません。MKJIRA_TOKEN か token_command を設定してください");
+        bail!("APIトークンがありません。`mkjira auth login` で設定できます");
     }
     let output = Command::new("sh")
         .args(["-c", command])
@@ -244,10 +384,9 @@ pub struct Store {
 
 impl Store {
     pub fn new(site: &str, cache: bool) -> Self {
-        let name = site.replace(['/', ':'], "_");
         Self {
-            state: Some(dir("XDG_STATE_HOME", ".local/state").join(&name)),
-            cache: cache.then(|| dir("XDG_CACHE_HOME", ".cache").join(&name)),
+            state: Some(site_dir("XDG_STATE_HOME", ".local/state", site)),
+            cache: cache.then(|| site_dir("XDG_CACHE_HOME", ".cache", site)),
         }
     }
 
@@ -281,14 +420,24 @@ fn read<T: DeserializeOwned>(dir: Option<&Path>, name: &str) -> Option<T> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// 同時に動く別のmkjiraが書きかけを読まないよう、一時ファイルから置き換える
 fn write(dir: Option<&Path>, name: &str, value: &impl Serialize) -> io::Result<()> {
     let Some(dir) = dir else { return Ok(()) };
-    create_dir(dir)?;
-    let temporary = dir.join(format!("{name}-{}.tmp", std::process::id()));
+    let text = serde_json::to_string(value)?;
+    replace_file(&dir.join(format!("{name}.json")), &text)
+}
+
+/// 本人だけが読めるファイルにする。同時に動く別のmkjiraが書きかけを読まないよう、
+/// 一時ファイルから置き換える
+fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        create_dir(dir)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!("-{}.tmp", std::process::id()));
+    let temporary = PathBuf::from(temporary);
     let _ = fs::remove_file(&temporary);
-    create_private(&temporary, &serde_json::to_string(value)?)?;
-    fs::rename(&temporary, dir.join(format!("{name}.json")))
+    create_private(&temporary, text)?;
+    fs::rename(&temporary, path)
 }
 
 #[cfg(test)]
@@ -304,34 +453,73 @@ pub mod tests {
     }
 
     #[test]
-    fn reads_the_token_from_a_command() {
-        let text = "site='https://x.atlassian.net/'\nemail='a@b'\ntoken_command='printf \"secret\\nnote\"'\n";
-        let config = Config::parse(text, "").unwrap();
-        assert_eq!(config.site, "x.atlassian.net");
-        assert_eq!(config.token, "secret");
-        assert_eq!(config.done_days, 14);
-        assert_eq!(Config::parse(text, "other").unwrap().token, "other");
+    fn finds_the_token_in_order() {
+        let saved = temp_dir("token").join("token");
+        let command = "printf \"secret\\nnote\"";
+        let find = |env| find_token(env, &saved, command).unwrap().0;
+        assert_eq!(find(""), "secret");
+        replace_file(&saved, "saved").unwrap();
+        assert_eq!(find(""), "saved");
+        assert_eq!(find(" env\n"), "env");
+        fs::remove_file(&saved).unwrap();
+        for bad in ["", "exit 1", "true"] {
+            assert!(find_token("", &saved, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn login_changes_only_the_account() {
+        let mut account = Account {
+            site: "x.atlassian.net".into(),
+            email: "a\"@b".into(),
+            cloud_id: "id".into(),
+        };
+        let path = temp_dir("account").join("a/config.toml");
+        account.save(&path).unwrap();
+        assert_eq!(Account::load(&path).unwrap(), account);
+        account.cloud_id.clear();
+        account.save(&path).unwrap();
+        assert_eq!(Account::load(&path).unwrap(), account);
+
+        let text = "# メモ\nboard = 3\n  site='old'\nemail='old' # 旧\n";
+        let text = account.apply(text).unwrap();
+        assert!(text.starts_with("# メモ\nboard = 3\nsite "), "{text}");
+        assert!(account.apply("email = \"\"\"\nx\"\"\"\n").is_err());
+
+        let link = path.with_file_name("link.toml");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        account.email = "new".into();
+        account.save(&link).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(Account::load(&path).unwrap().email, "new");
+    }
+
+    #[test]
+    fn template_has_no_account() {
+        let path = temp_dir("template").join("config.toml");
+        init(&path).unwrap();
+        assert_eq!(Account::load(&path).unwrap(), Account::default());
     }
 
     #[test]
     fn rejects_bad_settings() {
+        let good = "site='https://x.atlassian.net/'\nemail='a@b'\n";
+        let (config, _) = Config::parse(good).unwrap();
+        assert_eq!((&*config.site, config.done_days), ("x.atlassian.net", 14));
         for bad in [
             "email='a@b'",
-            "site='x.atlassian.net'\nemail='a@b'",
-            "site='x.atlassian.net'\nemail='a@b'\ntypo=1\ntoken_command='echo x'",
-            "site='x.atlassian.net@evil.example'\nemail='a@b'\ntoken_command='echo x'",
-            "site='http://x.atlassian.net'\nemail='a@b'\ntoken_command='echo x'",
-            "site='x.atlassian.net'\nemail='a@b'\ntoken_command='echo x'\nrefresh='1s'",
-            "site='x.atlassian.net'\nemail='a@b'\ntoken_command='exit 1'",
-            "site='x.atlassian.net'\nemail='a@b'\ntoken_command='true'",
+            "site='x.atlassian.net'\nemail='a@b'\ntypo=1",
+            "site='x.atlassian.net@evil.example'\nemail='a@b'",
+            "site='http://x.atlassian.net'\nemail='a@b'",
+            "site='x.atlassian.net'\nemail='a@b'\nrefresh='1s'",
         ] {
-            assert!(Config::parse(bad, "").is_err(), "{bad}");
+            assert!(Config::parse(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn template_is_valid_and_never_overwrites() {
-        Config::parse(TEMPLATE, "token").unwrap();
+        Config::parse(TEMPLATE).unwrap();
         let path = temp_dir("init").join("a/config.toml");
         init(&path).unwrap();
         assert!(init(&path).is_err());

@@ -19,15 +19,33 @@ cargo install --locked --path .
 ## 使い方
 
 ```sh
-mkjira --demo   # 接続せずに架空の課題で試す
-mkjira init     # ~/.config/mkjira/config.toml を作る
-mkjira check    # 接続と権限を確認する（読み取りのみ）
-mkjira          # 起動
+mkjira --demo       # 接続せずに架空の課題で試す
+mkjira auth login   # 接続先とAPIトークンを設定する
+mkjira check        # 接続と権限を確認する（読み取りのみ）
+mkjira              # 起動
 ```
 
-`config.toml` に `site` と `email` を書き、APIトークンを `token_command`（例: `pass show jira/token`）か
-環境変数 `MKJIRA_TOKEN` で渡します。トークンは <https://id.atlassian.com/manage-profile/security/api-tokens> で発行します。
-スコープ付きトークンを使う場合は `cloud_id` も必要です。そのほかの設定は `mkjira init` が作るひな形にあります。
+### 認証
+
+`mkjira auth login` が、サイト、メールアドレス、APIトークンを順に尋ね、接続を確かめてから保存します。
+トークンは <https://id.atlassian.com/manage-profile/security/api-tokens> で発行します。スコープ付きのトークンも使えます。
+
+- 接続先は `~/.config/mkjira/config.toml` に書きます。ほかの設定とコメントは残します。
+- トークンは `~/.local/state/mkjira/<サイト>/token` に、本人だけが読める平文で保存します。
+- `mkjira auth status` は接続先と接続の可否を表示し、`mkjira auth logout` は保存したトークンを消します。
+- 対話せずに設定する場合は、トークンを標準入力で渡します:
+  `pass show jira/token | mkjira auth login --site example.atlassian.net --email you@example.com`
+
+トークンは、環境変数 `MKJIRA_TOKEN`、保存したトークン、設定の `token_command`（例: `pass show jira/token`）の順に探します。
+平文で保存したくない場合は、`mkjira init` で作った設定に `site`、`email`、`token_command` を書いてください。
+
+### 補完
+
+`~/.zshrc` の `compinit` より後に書きます。bashとfishにも対応しています。
+
+```sh
+source <(mkjira completion zsh)
+```
 
 ## 画面
 

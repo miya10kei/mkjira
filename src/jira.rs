@@ -56,7 +56,7 @@ impl fmt::Display for Error {
         };
         match status {
             401 => f.write_str(
-                "認証に失敗しました。メールアドレスとAPIトークンを確認してください (401)",
+                "認証に失敗しました。メールアドレスとAPIトークンを確認してください。`mkjira auth login` で設定し直せます (401)",
             ),
             _ if !messages.is_empty() => write!(f, "{messages} ({status})"),
             403 => f.write_str("この操作をする権限がありません (403)"),
@@ -649,6 +649,16 @@ impl Client {
             body: Some(body),
         })
         .map(drop)
+    }
+
+    /// サイトのクラウドID。認証は要らない
+    pub fn cloud_id(&self) -> Result<String> {
+        let value: Value = self.get("/_edge/tenant_info".into(), vec![])?;
+        let id = value["cloudId"].as_str().unwrap_or_default();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(Error::Other("サイトのクラウドIDを取得できません".into()));
+        }
+        Ok(id.into())
     }
 
     pub fn myself(&self) -> Result<User> {

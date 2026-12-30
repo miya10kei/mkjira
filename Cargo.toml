@@ -1,6 +1,6 @@
 [package]
 name = "mkjira"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.98"
 description = "縦長の狭いペインで使うJira Cloudの軽量TUI"
@@ -9,6 +9,7 @@ repository = "https://github.com/miya10kei/mkjira"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 crossterm = { version = "0.29", features = ["osc52"] }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
