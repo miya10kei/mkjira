@@ -410,8 +410,12 @@ impl App {
     }
 
     fn load_me(&mut self) {
+        if let Some(me) = self.cx.store.load_cache("me") {
+            self.cx.me = me; // 起動してすぐ、自分の課題に絞り込めるようにする
+        }
         self.cx.call(Client::myself, |app, me| match me {
             Ok(me) => {
+                let _ = app.cx.store.save_cache("me", &me); // なくても動く
                 app.cx.me = me;
                 app.rebuild_lists();
             }

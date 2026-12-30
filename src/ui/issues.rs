@@ -1,18 +1,16 @@
 //! 課題の一覧。ボードと、単純な一覧の2種類がある。
 
-use std::{
-    collections::{HashMap, HashSet},
-    mem,
-};
+use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
+use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
 use super::{
     Cx, FRESH, Key, Layer, actions, detail,
     draw::{
-        BAR, BASE, Canvas, DIM, Line, ORANGE, PANEL, SELECT, Seg, accent, bold, fit, kind_seg, on,
-        pad, pad_left, paragraph, priority_seg, scroll, seg, short_name, width,
+        BAR, BASE, BLUE, Canvas, DIM, GREEN, Line, ORANGE, SELECT, Seg, TEXT, accent, bold, fit,
+        kind_seg, on, pad, pad_left, paragraph, priority_seg, scroll, seg, short_name, width,
     },
     draw_footer,
     edit::Edit,
@@ -21,7 +19,7 @@ use super::{
     preview, sync_seg,
 };
 use crate::{
-    jira::{BoardConfig, Client, Column, Error, Issue, Result, Time},
+    jira::{BoardConfig, Client, Column, DONE, Error, Issue, Result, Time},
     time,
 };
 
@@ -52,6 +50,8 @@ struct Row {
     is_selectable: bool,
     /// その場所の課題ではなく、階層を示すために出している親
     is_context: bool,
+    /// 列の見出しの色
+    color: Color,
 }
 
 pub struct IssueTab {
@@ -74,9 +74,8 @@ pub struct IssueTab {
     rows: Vec<Row>,
     current: usize,
     top: usize,
-    closed: HashSet<String>,
-    /// 最初から閉じておく列を、すでに閉じたか
-    is_folded: bool,
+    /// 最初の状態から、開閉を切り替えた列。最初は完了の列だけを閉じておく
+    toggled: HashSet<String>,
     filter: Edit,
     is_filtering: bool,
     is_mine: bool,
@@ -204,11 +203,10 @@ impl IssueTab {
             rows: Vec::new(),
             current: 0,
             top: 0,
-            closed: HashSet::new(),
-            is_folded: false,
+            toggled: HashSet::new(),
             filter: Edit::default(),
             is_filtering: false,
-            is_mine: false,
+            is_mine: kind == Kind::Board,
             has_preview: true,
         }
     }
@@ -288,7 +286,7 @@ impl IssueTab {
     fn matches(&self, cx: &Cx, issue: &Issue) -> bool {
         let fields = &issue.fields;
         let assignee = fields.assignee.as_ref();
-        if self.is_mine && assignee.is_none_or(|user| user.account_id != cx.me.account_id) {
+        if self.is_mine(cx) && assignee.is_none_or(|user| user.account_id != cx.me.account_id) {
             return false;
         }
         if self.filter.value().is_empty() {
@@ -307,8 +305,13 @@ impl IssueTab {
         filter.split_whitespace().all(|word| text.contains(word))
     }
 
-    fn is_narrowed(&self) -> bool {
-        self.is_mine || !self.filter.value().is_empty()
+    /// 自分の課題だけを出しているか。自分が誰か分かるまでは、全員の課題を出す
+    fn is_mine(&self, cx: &Cx) -> bool {
+        self.is_mine && !cx.me.account_id.is_empty()
+    }
+
+    fn is_filtered(&self) -> bool {
+        !self.filter.value().is_empty()
     }
 
     /// 課題から行を作る。選んでいる課題は変えない
@@ -401,10 +404,6 @@ impl IssueTab {
 
     fn board_rows(&mut self, cx: &Cx) -> Vec<Row> {
         let columns = cx.columns();
-        let last = columns.len().saturating_sub(1);
-        if !mem::replace(&mut self.is_folded, true) && last > 0 {
-            self.closed.insert(format!("col:{last}")); // 完了の列は閉じておく
-        }
         let mut rows = Vec::new();
         let mut order: Vec<_> = columns.iter().enumerate().collect();
         order.sort_by_key(|(_, column)| column.rank); // 同じ順位ならJiraの列の順
@@ -421,9 +420,7 @@ impl IssueTab {
                 }
             }
             let has_limit = column.max > 0 && cx.has_limits();
-            let info = if self.is_narrowed() {
-                format!("{} / {count}", cards.len())
-            } else if has_limit {
+            let mut info = if has_limit {
                 let state = match count.cmp(&column.max) {
                     std::cmp::Ordering::Less => "",
                     std::cmp::Ordering::Equal => " 上限",
@@ -433,20 +430,33 @@ impl IssueTab {
             } else {
                 count.to_string()
             };
+            if self.is_mine(cx) || self.is_filtered() {
+                info = format!("{}件  全体 {info}", cards.len());
+            }
             let id = format!("col:{i}");
-            let is_closed = self.closed.contains(&id) && !self.is_narrowed();
+            let is_done = column.rank == DONE;
+            let is_closed = is_done != self.toggled.contains(&id) && !self.is_filtered();
+            // 課題が並んだ後は、1行空けて次の列と分ける
+            if rows.last().is_some_and(|row: &Row| row.issue.is_some()) {
+                rows.push(Row::default());
+            }
             rows.push(Row {
                 id,
                 title: column.name.clone(),
                 info,
                 is_warning: has_limit && count >= column.max,
-                right: if i == last && i > 0 {
+                right: if is_done {
                     format!("直近{}日", cx.config.done_days)
                 } else {
                     String::new()
                 },
                 mark: if is_closed { "+" } else { "-" },
                 is_selectable: is_closed && !cards.is_empty(),
+                color: match column.rank {
+                    0 => BLUE,
+                    DONE => GREEN,
+                    _ => TEXT,
+                },
                 ..Row::default()
             });
             if !is_closed {
@@ -460,12 +470,14 @@ impl IssueTab {
         self.issues.get(self.rows.get(self.current)?.issue?)
     }
 
-    /// 選べる一番近い行へ移る。下の行を先に探す
+    /// 一番近い課題へ移る。なければ、選べる見出しへ移る。下の行を先に探す
     fn settle(&mut self) {
-        let is_selectable = |i: &usize| self.rows[*i].is_selectable;
-        let below = (self.current..self.rows.len()).find(is_selectable);
-        let above = || (0..self.current).rev().find(is_selectable);
-        if let Some(index) = below.or_else(above) {
+        let find = |is_wanted: fn(&Row) -> bool| {
+            let is_wanted = |i: &usize| is_wanted(&self.rows[*i]);
+            let below = (self.current..self.rows.len()).find(is_wanted);
+            below.or_else(|| (0..self.current).rev().find(is_wanted))
+        };
+        if let Some(index) = find(Row::is_card).or_else(|| find(|row| row.is_selectable)) {
             self.current = index;
         }
     }
@@ -491,18 +503,23 @@ impl IssueTab {
 
     /// カーソルのある列を、閉じるか開く
     fn fold(&mut self, cx: &Cx, closes: bool) {
-        if self.is_narrowed() || self.rows.is_empty() {
+        if self.is_filtered() || self.rows.is_empty() {
             return;
         }
         let mut above = self.rows[..=self.current].iter();
         self.current = above.rposition(|row| row.issue.is_none()).unwrap_or(0);
-        self.rows[self.current].is_selectable = true;
-        let id = self.rows[self.current].id.clone();
+        let row = &mut self.rows[self.current];
+        if (row.mark == "+") == closes {
+            return;
+        }
+        row.is_selectable = true;
+        let id = row.id.clone();
+        if !self.toggled.remove(&id) {
+            self.toggled.insert(id.clone());
+        }
         if closes {
-            self.closed.insert(id);
             return self.build(cx);
         }
-        self.closed.remove(&id);
         self.rows[self.current].id.clear();
         self.build(cx);
         let heading = self.rows.iter().position(|row| row.id == id).unwrap_or(0);
@@ -536,9 +553,8 @@ impl IssueTab {
             Key::Ctrl('u') => self.go_up(page),
             Key::Char('g') => self.go_up(self.rows.len() + 1),
             Key::Char('G') => self.go_down(self.rows.len()),
-            Key::Esc if self.is_narrowed() => {
+            Key::Esc if self.is_filtered() => {
                 self.filter = Edit::default();
-                self.is_mine = false;
                 self.build(cx);
             }
             Key::Enter => {
@@ -613,7 +629,7 @@ impl IssueTab {
                 "c コメント",
                 "Enter 詳細",
                 "p プレビュー",
-                "m 自分のみ",
+                "m 自分/全員",
                 "/ 絞込",
                 "? 他",
             ],
@@ -638,7 +654,9 @@ impl IssueTab {
         };
         let mut text = match self.kind {
             Kind::Board => {
-                let open = count(&|issue| cx.is_card(issue) && !issue.fields.status.is_done());
+                let open = count(&|issue| {
+                    cx.is_card(issue) && !issue.fields.status.is_done() && self.matches(cx, issue)
+                });
                 format!("{}  {open}{more}件", cx.board.name)
             }
             Kind::List => format!("{}{more}件", self.card_count),
@@ -646,7 +664,7 @@ impl IssueTab {
         if !self.filter.value().is_empty() {
             text += &format!("  /{}", self.filter.value());
         }
-        if self.is_mine {
+        if self.is_mine(cx) {
             text += "  自分のみ";
         }
         (text, sync_seg(self.at, self.is_loading, self.is_offline()))
@@ -677,7 +695,9 @@ impl IssueTab {
             let message = match &self.error {
                 Some(error) => error.to_string(),
                 None if self.is_loading => "読み込み中".into(),
-                None if self.is_narrowed() => "条件に合う課題がありません".into(),
+                None if self.is_mine(cx) || self.is_filtered() => {
+                    "条件に合う課題がありません".into()
+                }
                 None => "課題がありません".into(),
             };
             return canvas.lines(
@@ -723,7 +743,7 @@ impl IssueTab {
             let bg = if is_current {
                 SELECT
             } else if row.issue.is_none() {
-                PANEL
+                BAR
             } else {
                 BASE
             };
@@ -759,7 +779,10 @@ fn issue_row(index: usize, issue: &Issue, depth: usize) -> Row {
     }
 }
 
-fn heading_line(row: &Row, bg: ratatui::style::Color) -> Line {
+fn heading_line(row: &Row, bg: Color) -> Line {
+    if row.mark.is_empty() {
+        return Line::blank(BASE);
+    }
     let (text, dim) = (on(bg), on(bg).fg(DIM));
     let info = if row.is_warning {
         bold(text.fg(ORANGE))
@@ -770,7 +793,7 @@ fn heading_line(row: &Row, bg: ratatui::style::Color) -> Line {
         bg,
         vec![
             seg(dim, format!("{} ", row.mark)),
-            seg(bold(text), format!("{}  ", row.title)),
+            seg(bold(text.fg(row.color)), format!("{}  ", row.title)),
             seg(info, &row.info),
         ],
     )
@@ -780,7 +803,7 @@ fn heading_line(row: &Row, bg: ratatui::style::Color) -> Line {
 fn issue_line(
     row: &Row,
     issue: &Issue,
-    bg: ratatui::style::Color,
+    bg: Color,
     is_wide: bool,
     key_width: usize,
     kind_width: usize,

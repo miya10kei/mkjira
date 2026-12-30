@@ -19,8 +19,11 @@ struct Screen {
     size: (u16, u16),
 }
 
+/// 全員の課題を表示した状態で始める
 fn start(w: u16, h: u16) -> Screen {
-    start_with(w, h, Demo::new(), Store::default())
+    let mut screen = start_with(w, h, Demo::new(), Store::default());
+    screen.keys(&["m"]);
+    screen
 }
 
 fn start_with(w: u16, h: u16, demo: Demo, store: Store) -> Screen {
@@ -154,7 +157,7 @@ impl Screen {
 
 #[test]
 fn board_shows_columns_limits_and_preview() {
-    let mut s = start(60, 46);
+    let mut s = start(60, 52);
     s.want(&[
         "未着手  7",
         "進行中  3/4",
@@ -164,9 +167,7 @@ fn board_shows_columns_limits_and_preview() {
     ]);
     s.select("APP-412");
     s.want(&["メールが2通届く。", "コメント 3件中の最新"]);
-    s.keys(&["m"]);
-    s.want_not(&["OPS-88"]);
-    s.keys(&["esc", "/", "webhook", "enter"]);
+    s.keys(&["/", "webhook", "enter"]);
     s.want(&["APP-391"]);
     s.want_not(&["APP-405"]);
     assert_eq!(s.writes(), [""; 0]);
@@ -190,7 +191,13 @@ fn board_nests_cards_under_parents_in_each_column() {
     assert_eq!(s.list().selected().unwrap().key, "APP-300");
     assert_eq!(s.writes(), [""; 0]);
     s.keys(&["/", "再送ケース", "enter"]);
-    s.want(&["未着手  1 / 7", "進行中  0 / 3", " APP-300 ", "   APP-412 "]);
+    s.want(&[
+        "未着手  1件  全体 7",
+        "進行中  0件  全体 3/4",
+        "     APP-414",
+        " APP-300 ",
+        "   APP-412 ",
+    ]);
     s.want_not(&["APP-310"]);
     s.keys(&["esc"]);
     s.select("APP-391");
@@ -215,11 +222,38 @@ fn nesting_survives_a_cycle() {
 
 #[test]
 fn board_puts_work_in_progress_first() {
-    let mut s = start(60, 46);
+    let mut s = start(60, 52);
     let screen = s.text();
     let columns = ["- 進行中", "- レビュー中", "- 未着手", "+ 完了"];
     let places = columns.map(|name| screen.find(name).unwrap());
     assert!(places.is_sorted(), "{screen}");
+}
+
+#[test]
+fn board_starts_with_my_issues_and_closed_done_columns() {
+    let dir = temp_dir("mine");
+    let mut s = start_with(60, 46, Demo::new(), Store::at(&dir));
+    s.want(&[
+        "- 進行中  2件  全体 3/4",
+        "- レビュー中  1件  全体 2/2 上限",
+        "\n                                                            \n - 未着手", // 列の境目
+        "+ 完了  2件  全体 5",
+        "APPカンバン  6件  自分のみ",
+    ]);
+    s.want_not(&["OPS-88", "APP-413"]);
+    s.keys(&["esc"]);
+    s.want_not(&["OPS-88"]);
+    s.keys(&["G", "enter"]);
+    s.want(&["- 完了  2件", ">  ", "APP-413", "APP-369"]);
+    s.want_not(&["APP-371"]);
+    s.keys(&["h", "m", "g"]);
+    s.want(&["OPS-88", "進行中  3/4"]);
+
+    // 次からは、つながらなくても自分の課題に絞り込める
+    let demo = Demo::new();
+    demo.0.lock().unwrap().is_down = true;
+    let mut s = start_with(60, 46, demo, Store::at(&dir));
+    s.want(&["APP-412", "オフライン", "自分のみ"]);
 }
 
 #[test]

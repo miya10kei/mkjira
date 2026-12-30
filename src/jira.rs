@@ -354,6 +354,9 @@ pub struct StatusRef {
     id: String,
 }
 
+/// 完了の列の`rank`
+pub const DONE: u8 = 2;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Column {
@@ -362,7 +365,7 @@ pub struct Column {
     pub max: usize,
     #[serde(deserialize_with = "lax")]
     statuses: Vec<StatusRef>,
-    /// 画面での並び順。進行中、未着手、完了の順にする
+    /// 画面での並び順。進行中が0、未着手が1、完了が`DONE`
     pub rank: u8,
 }
 
@@ -373,12 +376,12 @@ impl Column {
         let ranks = own.filter_map(|status| match &*status.category.key {
             "indeterminate" => Some(0),
             "new" => Some(1),
-            "done" => Some(2),
+            "done" => Some(DONE),
             _ => None,
         });
         self.rank = ranks.min().unwrap_or(match (is_first, is_last) {
             (true, _) => 1,
-            (_, true) => 2,
+            (_, true) => DONE,
             _ => 0,
         });
     }
