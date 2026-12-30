@@ -458,10 +458,9 @@ impl App {
         }
         let store = self.cx.store.clone();
         let work = move |client: &Client| {
-            let info = BoardInfo {
-                config: client.board_config(id)?,
-                project: client.board(id)?.location.project_key,
-            };
+            let project = client.board(id)?.location.project_key;
+            let config = client.board_config(id, &project)?;
+            let info = BoardInfo { config, project };
             let _ = store.save_cache(&name, &info); // なくても動く
             Ok(info)
         };

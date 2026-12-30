@@ -78,25 +78,28 @@ fn main() -> Result<()> {
 }
 
 /// 完了していないエピックの状態と、ボードで出す列
-fn check_epics(client: &Client, config: &Config, board: &BoardConfig) -> jira::Result<String> {
-    let project = if config.project.is_empty() {
-        client.board(board.id)?.location.project_key
-    } else {
-        config.project.clone()
-    };
-    let (epics, _) = client.search(&ui::epic_jql(board, &project, &[]), ui::LIMIT)?;
+fn check_epics(client: &Client, board: &BoardConfig, project: &str) -> jira::Result<String> {
+    let (epics, _) = client.search(&ui::epic_jql(board, project, &[]), ui::LIMIT)?;
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for epic in &epics {
         let status = &epic.fields.status;
-        let mut columns = board.column_config.columns.iter();
-        let column = columns.find(|column| column.has(status));
-        let column = column.map_or("列なし", |column| &column.name);
-        let text = format!("{}[{}] → {column}", status.name, status.category.key);
+        let columns = &board.column_config.columns;
+        let has_own = columns.iter().any(|column| column.has(status));
+        let own = if has_own {
+            ""
+        } else {
+            "、列の割り当てなし"
+        };
+        let place = match board.epic_column(status) {
+            Some(column) => format!("「{}」に表示", columns[column].name),
+            None => "子の見出しとしてだけ表示".into(),
+        };
+        let text = format!("{} ({}{own}): {place}", status.name, status.category.key);
         *counts.entry(text).or_default() += 1;
     }
     let counts = counts
         .iter()
-        .map(|(text, count)| format!("\n  {text}: {count}件"));
+        .map(|(text, count)| format!("\n  {text}  {count}件"));
     Ok(format!("{}件{}", epics.len(), counts.collect::<String>()))
 }
 
@@ -125,21 +128,28 @@ fn check(client: &Client, config: &Config) -> Result<()> {
     };
     report("ボード", boards.map(|boards| format!("{}件", boards.len())));
     if id != 0 {
-        let board = client.board_config(id);
+        let info = client.board(id).unwrap_or_default();
+        let project = if config.project.is_empty() {
+            info.location.project_key
+        } else {
+            config.project.clone()
+        };
+        let board = client.board_config(id, &project);
         let config_of_board = board.as_ref().ok().cloned();
         let filter = board.as_ref().ok().map(|board| board.filter.id.clone());
         report(
             "ボード設定",
             board.map(|board| {
                 format!(
-                    "{} (id {id}、{}列)",
+                    "{} (id {id}、{}、{}列)",
                     board.name,
+                    info.kind,
                     board.column_config.columns.len()
                 )
             }),
         );
         if let Some(board) = config_of_board {
-            report("エピック", check_epics(client, config, &board));
+            report("エピック", check_epics(client, &board, &project));
         }
         if let Some(filter) = filter {
             let issues = client.search(&format!("filter = {filter} ORDER BY Rank ASC"), 1);

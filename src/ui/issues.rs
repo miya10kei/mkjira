@@ -195,22 +195,6 @@ impl Cx {
         self.config.epics || issue.fields.kind.hierarchy_level <= 0
     }
 
-    /// 着手したエピックを出す列。未着手か完了なら`None`
-    fn epic_column(&self, status: &Status) -> Option<usize> {
-        let columns = self.columns();
-        let own = columns.iter().position(|column| column.has(status));
-        if status.is_done() || own.is_some_and(|i| columns[i].rank == DONE) {
-            return None;
-        }
-        // 独自の状態は、カテゴリが未着手のままのことがある。最初の列を出ていれば、着手とみなす
-        if let Some(i) = own.filter(|i| *i > 0 || columns[*i].rank == 0) {
-            return Some(i);
-        }
-        let is_started = status.category.key == "indeterminate";
-        let first = columns.iter().position(|column| column.rank == 0);
-        first.filter(|_| is_started)
-    }
-
     pub fn has_column(&self, status: &Status) -> bool {
         self.columns().iter().any(|column| column.has(status))
     }
@@ -424,7 +408,7 @@ impl IssueTab {
             issue.fields.kind.hierarchy_level > 0 && wanted.contains(i) && self.matches_text(issue)
         });
         let placed =
-            epics.filter_map(|(i, issue)| Some((i, cx.epic_column(&issue.fields.status)?)));
+            epics.filter_map(|(i, issue)| Some((i, cx.board.epic_column(&issue.fields.status)?)));
         placed.collect()
     }
 
@@ -568,7 +552,7 @@ impl IssueTab {
         let issues = self.cards().iter().enumerate();
         let rest = issues.filter(|(_, issue)| {
             let status = &issue.fields.status;
-            let is_epic = !cx.is_card(issue) || cx.epic_column(status).is_some();
+            let is_epic = !cx.is_card(issue) || cx.board.epic_column(status).is_some();
             !cx.has_column(status)
                 && !status.is_done()
                 && !(issue.fields.kind.hierarchy_level > 0 && is_epic)

@@ -309,6 +309,29 @@ fn board_reports_statuses_without_a_column() {
 }
 
 #[test]
+fn board_places_epics_by_status_name_on_team_managed_boards() {
+    let mut s = start(60, 52);
+    for issue in &mut s.list().issues {
+        let status = &mut issue.fields.status;
+        match &*issue.key {
+            // エピックだけの状態は、IDもカテゴリも列と合わないことがある
+            "APP-310" => (status.id, status.name) = ("97".into(), "レビュー中".into()),
+            "OPS-70" => (status.id, status.name) = ("96".into(), "調整中".into()),
+            _ => {}
+        }
+    }
+    s.keys(&["m", "m"]);
+    let screen = s.text();
+    let review = &screen[screen.find("- レビュー中").unwrap()..screen.find("- 未着手").unwrap()];
+    assert!(review.contains("APP-310 エピ"), "{screen}");
+    let started = &screen[..screen.find("- レビュー中").unwrap()];
+    assert!(
+        started.contains("OPS-70  エピ    運用基盤の更新"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn board_starts_with_my_issues_and_closed_done_columns() {
     let dir = temp_dir("mine");
     let mut s = start_with(60, 46, Demo::new(), Store::at(&dir));
