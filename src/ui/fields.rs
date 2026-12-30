@@ -73,6 +73,16 @@ impl Input {
     }
 }
 
+const UNREADABLE: &str = "(表示できない形式)";
+
+/// 値があり、文字にできる
+pub fn is_readable(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(is_readable),
+        _ => !matches!(&*value_text(value), "" | UNREADABLE),
+    }
+}
+
 /// どの種類の値も、1行の文字にする
 pub fn value_text(value: &Value) -> String {
     match value {
@@ -104,7 +114,7 @@ pub fn value_text(value: &Value) -> String {
                     format!("{name} / {}", value_text(child))
                 }
                 (Some(name), _) => name.into(),
-                (None, _) => "(表示できない形式)".into(),
+                (None, _) => UNREADABLE.into(),
             }
         }
     }
@@ -361,7 +371,7 @@ impl App {
 }
 
 /// 決まった場所に出すか、mkjiraでは扱わない項目
-const HIDDEN: [&str; 18] = [
+const HIDDEN: [&str; 19] = [
     "summary",
     "status",
     "assignee",
@@ -380,6 +390,7 @@ const HIDDEN: [&str; 18] = [
     "attachment",
     "worklog",
     "timetracking",
+    "issuerestriction",
 ];
 
 const HIDDEN_CUSTOM: [&str; 7] = [

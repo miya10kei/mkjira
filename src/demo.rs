@@ -78,7 +78,8 @@ const fn custom(
 }
 
 #[rustfmt::skip]
-const CUSTOM_FIELDS: [Custom; 12] = [
+const CUSTOM_FIELDS: [Custom; 13] = [
+    custom("12", "issuerestriction", "制限対象", "issuerestriction", "issuerestriction", "", &[]),
     custom("12", "customfield_12", "環境", "string", "", "textfield", &[]),
     custom("12", "customfield_11", "Flagged", "array", "option", "multicheckboxes", &[("111", "Impediment")]),
     custom("12", "customfield_1", "顧客影響", "option", "", "select", &[("11", "大"), ("12", "中"), ("13", "小")]),
@@ -324,6 +325,10 @@ impl State {
             ),
             ("customfield_3".into(), user("u-takahashi")),
             ("customfield_5".into(), json!({ "app": "x" })),
+            (
+                "issuerestriction".into(),
+                json!({ "issuerestrictions": {}, "shouldDisplay": false }),
+            ),
             ("customfield_12".into(), json!("iOS 19")),
             (
                 "customfield_11".into(),

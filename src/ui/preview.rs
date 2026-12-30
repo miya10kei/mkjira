@@ -10,7 +10,7 @@ use super::{
         BLUE, Canvas, DIM, Line, ORANGE, PANEL, TEXT, accent, bold, clean, doc_lines, kind_seg, on,
         paragraph, priority_seg, seg, short_name, status_color, width,
     },
-    fields::value_text,
+    fields::{is_readable, value_text},
     issues::IssueTab,
 };
 use crate::{
@@ -115,7 +115,7 @@ pub fn draw(cx: &Cx, canvas: &mut Canvas, issue: Option<&Issue>, top: usize, bot
 fn field_lines(fields: &[(String, Value)], max: usize) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     let mut used = 0;
-    for (name, value) in fields {
+    for (name, value) in fields.iter().filter(|field| is_readable(&field.1)) {
         let value = value_text(value);
         let size = width(&clean(name)) + 1 + width(&clean(&value));
         if lines.is_empty() || used + 2 + size > max {
