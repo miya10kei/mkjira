@@ -524,6 +524,10 @@ impl State {
                 (200, json!({ "isLast": true, "values": [board_json()] }))
             }
             ("GET", ["agile", "1.0", "board", _]) => (200, board_json()),
+            ("GET", ["api", "3", "status"]) => {
+                let statuses = STATUSES.iter().map(|status| status_json(status.0));
+                (200, statuses.collect())
+            }
             ("GET", ["agile", "1.0", "board", _, "configuration"]) => {
                 let column = |name: &str, max: Option<u32>, ids: &[&str]| {
                     let ids: Value = ids.iter().map(|id| json!({ "id": id })).collect();

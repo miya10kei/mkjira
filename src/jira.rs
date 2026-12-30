@@ -362,9 +362,27 @@ pub struct Column {
     pub max: usize,
     #[serde(deserialize_with = "lax")]
     statuses: Vec<StatusRef>,
+    /// 画面での並び順。進行中、未着手、完了の順にする
+    pub rank: u8,
 }
 
 impl Column {
+    /// 状態のカテゴリから並び順を決める。カテゴリが分からなければ、列の位置で推測する
+    fn set_rank(&mut self, statuses: &[Status], is_first: bool, is_last: bool) {
+        let own = statuses.iter().filter(|status| self.has(status));
+        let ranks = own.filter_map(|status| match &*status.category.key {
+            "indeterminate" => Some(0),
+            "new" => Some(1),
+            "done" => Some(2),
+            _ => None,
+        });
+        self.rank = ranks.min().unwrap_or(match (is_first, is_last) {
+            (true, _) => 1,
+            (_, true) => 2,
+            _ => 0,
+        });
+    }
+
     pub fn has(&self, status: &Status) -> bool {
         self.statuses.iter().any(|s| s.id == status.id)
     }
@@ -900,7 +918,18 @@ impl Client {
     }
 
     pub fn board_config(&self, id: i64) -> Result<BoardConfig> {
-        self.get(format!("/rest/agile/1.0/board/{id}/configuration"), vec![])
+        let path = format!("/rest/agile/1.0/board/{id}/configuration");
+        let mut config: BoardConfig = self.get(path, vec![])?;
+        // 列の設定には状態のIDしかない。取得できなくても、列の並びが推測になるだけ
+        let statuses: Vec<Status> = self
+            .get("/rest/api/3/status".into(), vec![])
+            .unwrap_or_default();
+        let columns = &mut config.column_config.columns;
+        let count = columns.len();
+        for (i, column) in columns.iter_mut().enumerate() {
+            column.set_rank(&statuses, i == 0, i + 1 == count);
+        }
+        Ok(config)
     }
 
     /// `released`か`unreleased`のバージョンと、課題の件数
@@ -1055,6 +1084,46 @@ mod tests {
             json!([42])
         );
         assert!(client.search("x", 1).unwrap().1);
+    }
+
+    #[test]
+    fn ranks_columns_by_category() {
+        let board = |has_statuses: bool| {
+            let client = Client::new(Fake(
+                Arc::default(),
+                Box::new(move |_, request| {
+                    let status = |id: &str, key: &str| json!({"id": id, "name": id, "statusCategory": {"key": key}});
+                    let column = |name: &str, ids: &[&str]| {
+                        let ids: Vec<_> = ids.iter().map(|id| json!({ "id": id })).collect();
+                        json!({"name": name, "statuses": ids})
+                    };
+                    match &*request.path {
+                        "/rest/api/3/status" if has_statuses => (
+                            200,
+                            json!([
+                                status("1", "new"),
+                                status("2", "new"),
+                                status("3", "indeterminate"),
+                                status("4", "done"),
+                                status("5", "done"),
+                            ]),
+                        ),
+                        "/rest/api/3/status" => (403, json!({})),
+                        _ => (
+                            200,
+                            json!({"columnConfig": {"columns": [
+                                column("a", &["1"]), column("b", &["2"]), column("c", &["3", "4"]),
+                                column("d", &["5"]),
+                            ]}}),
+                        ),
+                    }
+                }),
+            ));
+            let columns = client.board_config(1).unwrap().column_config.columns;
+            columns.iter().map(|column| column.rank).collect::<Vec<_>>()
+        };
+        assert_eq!(board(true), [1, 1, 0, 2]);
+        assert_eq!(board(false), [1, 0, 0, 2]);
     }
 
     #[test]

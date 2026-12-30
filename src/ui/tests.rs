@@ -176,7 +176,7 @@ fn board_shows_columns_limits_and_preview() {
 fn board_nests_cards_under_parents_in_each_column() {
     let mut s = start(60, 46);
     s.want(&[
-        ">APP-377", // 最初に選ぶのは、親の行ではなく課題
+        ">  APP-412", // 最初に選ぶのは、親の行ではなく課題
         "\n   APP-391 タス !",
         "\n APP-300 エピ 決済基盤の刷新",
         "\n   APP-412 バグ 決済完了メールが二重に送信される     進行中", // 別の列にある親
@@ -215,6 +215,15 @@ fn nesting_survives_a_cycle() {
 }
 
 #[test]
+fn board_puts_work_in_progress_first() {
+    let mut s = start(60, 46);
+    let screen = s.text();
+    let columns = ["- 進行中", "- レビュー中", "- 未着手", "+ 完了"];
+    let places = columns.map(|name| screen.find(name).unwrap());
+    assert!(places.is_sorted(), "{screen}");
+}
+
+#[test]
 fn folds_and_opens_columns() {
     let mut s = start(60, 46);
     s.keys(&["G", "enter"]);
@@ -223,21 +232,21 @@ fn folds_and_opens_columns() {
     s.keys(&["h"]);
     s.want(&["+ 完了  5"]);
     s.keys(&["g", "h"]);
-    s.want(&["+ 未着手  7"]);
-    s.want_not(&["APP-377 "]);
+    s.want(&["+ 進行中  3/4"]);
+    s.want_not(&["APP-405 "]);
 }
 
 #[test]
 fn preview_is_fetched_once() {
     let mut s = start(60, 46);
     s.keys(&["j", "k", "j", "k"]);
-    assert_eq!(s.count("GET /rest/api/3/issue/APP-377"), 1);
+    assert_eq!(s.count("GET /rest/api/3/issue/APP-412"), 1);
     s.jira.lock().unwrap().is_down = true;
-    s.select("APP-412");
+    s.select("APP-377");
     s.want(&["Jiraに接続できません"]);
     s.jira.lock().unwrap().is_down = false;
     s.keys(&["k", "j"]);
-    s.want(&["メールが2通届く。"]);
+    s.want(&["説明なし"]);
 }
 
 #[test]
@@ -310,7 +319,7 @@ fn has_three_tabs_that_show_issue_types() {
     s.select("APP-412");
     s.want(&["\n バグ  佐藤 "]); // プレビューには正式な名前
     s.keys(&["3"]);
-    s.want(&["APP-377 バグ !!", "件"]);
+    s.want(&["APP-412 バグ !!", "件"]);
 }
 
 #[test]

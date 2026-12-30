@@ -404,7 +404,9 @@ impl IssueTab {
             self.closed.insert(format!("col:{last}")); // 完了の列は閉じておく
         }
         let mut rows = Vec::new();
-        for (i, column) in columns.iter().enumerate() {
+        let mut order: Vec<_> = columns.iter().enumerate().collect();
+        order.sort_by_key(|(_, column)| column.rank); // 同じ順位ならJiraの列の順
+        for (i, column) in order {
             let mut count = 0;
             let mut cards = Vec::new();
             for (index, issue) in self.cards().iter().enumerate() {
