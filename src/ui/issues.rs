@@ -313,7 +313,9 @@ impl IssueTab {
 
     /// 課題から行を作る。選んでいる課題は変えない
     pub fn build(&mut self, cx: &Cx) {
-        let id = self.rows.get(self.current).map(|row| row.id.clone());
+        // 課題が届く前は、選べない見出しだけが並んでいる
+        let row = self.rows.get(self.current).filter(|row| row.is_selectable);
+        let id = row.map(|row| row.id.clone());
         self.rows = match self.kind {
             Kind::Board => self.board_rows(cx),
             Kind::List => {
