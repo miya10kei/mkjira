@@ -23,6 +23,8 @@ struct Screen {
 fn start(w: u16, h: u16) -> Screen {
     let mut screen = start_with(w, h, Demo::new(), Store::default());
     screen.keys(&["m"]);
+    // 未着手の列も開いて、課題を操作できるようにする
+    screen.keys(&["G", "k", "l", "g"]);
     screen
 }
 
@@ -332,13 +334,13 @@ fn board_places_epics_by_status_name_on_team_managed_boards() {
 }
 
 #[test]
-fn board_starts_with_my_issues_and_closed_done_columns() {
+fn board_starts_with_my_issues_and_only_work_in_progress_open() {
     let dir = temp_dir("mine");
     let mut s = start_with(60, 46, Demo::new(), Store::at(&dir));
     s.want(&[
         "- 進行中  2件  全体 3/4",
         "- レビュー中  1件  全体 2/2 上限",
-        "\n                                                            \n - 未着手", // 列の境目
+        "\n                                                            \n + 未着手", // 列の境目
         "+ 完了  2件  全体 5",
         "APPカンバン  6件  自分のみ",
     ]);
@@ -348,7 +350,9 @@ fn board_starts_with_my_issues_and_closed_done_columns() {
     s.keys(&["G", "enter"]);
     s.want(&["- 完了  2件", ">  ", "APP-413", "APP-369"]);
     s.want_not(&["APP-371"]);
-    s.keys(&["h", "m", "g"]);
+    s.keys(&["h", "k", "enter"]);
+    s.want(&["- 未着手", "APP-377", "+ 完了"]);
+    s.keys(&["m", "g"]);
     s.want(&["OPS-88", "進行中  3/4"]);
 
     // 次からは、つながらなくても自分の課題に絞り込める
@@ -377,7 +381,7 @@ fn preview_is_fetched_once() {
     s.keys(&["j", "k", "j", "k"]);
     assert_eq!(s.count("GET /rest/api/3/issue/APP-412"), 1);
     s.jira.lock().unwrap().is_down = true;
-    s.select("APP-377");
+    s.select("APP-391");
     s.want(&["Jiraに接続できません"]);
     s.jira.lock().unwrap().is_down = false;
     s.keys(&["k", "j"]);

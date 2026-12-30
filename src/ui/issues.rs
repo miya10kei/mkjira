@@ -74,7 +74,7 @@ pub struct IssueTab {
     rows: Vec<Row>,
     current: usize,
     top: usize,
-    /// 最初の状態から、開閉を切り替えた列。最初は完了の列だけを閉じておく
+    /// 最初の状態から、開閉を切り替えた列。最初は進行中の列だけを開いておく
     toggled: HashSet<String>,
     filter: Edit,
     is_filtering: bool,
@@ -512,8 +512,8 @@ impl IssueTab {
                 }
             }
             let id = format!("col:{i}");
-            let is_done = column.rank == DONE;
-            let is_closed = is_done != self.toggled.contains(&id) && !self.is_filtered();
+            let starts_closed = column.rank != 0;
+            let is_closed = starts_closed != self.toggled.contains(&id) && !self.is_filtered();
             // 課題が並んだ後は、1行空けて次の列と分ける
             if rows.last().is_some_and(|row: &Row| row.issue.is_some()) {
                 rows.push(Row::default());
@@ -523,7 +523,7 @@ impl IssueTab {
                 title: column.name.clone(),
                 info,
                 is_warning: has_limit && count >= column.max,
-                right: if is_done {
+                right: if column.rank == DONE {
                     format!("直近{}日", cx.config.done_days)
                 } else {
                     String::new()
