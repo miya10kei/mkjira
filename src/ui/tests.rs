@@ -162,7 +162,6 @@ fn board_shows_columns_limits_and_preview() {
         "+ 完了  5",
         "APPカンバン",
     ]);
-    s.want_not(&["APP-300 "]); // エピックは並べない
     s.select("APP-412");
     s.want(&["メールが2通届く。", "コメント 3件中の最新"]);
     s.keys(&["m"]);
@@ -171,6 +170,73 @@ fn board_shows_columns_limits_and_preview() {
     s.want(&["APP-391"]);
     s.want_not(&["APP-405"]);
     assert_eq!(s.writes(), [""; 0]);
+}
+
+#[test]
+fn board_nests_cards_under_parents_in_each_column() {
+    let mut s = start(60, 46);
+    s.want(&[
+        ">APP-377", // 最初に選ぶのは、親の行ではなく課題
+        "\n   APP-391 !",
+        "\n   APP-412 決済完了メールが二重に送信される          進行中", // 別の列にある親
+        "\n     APP-414 ",
+        "\n   APP-412 !!",
+    ]);
+    assert_eq!(s.text().matches(" APP-300 ").count(), 3);
+    s.select("APP-414");
+    s.keys(&["P", "L"]);
+    s.want(&[">  APP-412 決済", "この列の課題ではありません"]);
+    s.keys(&["P", "H"]);
+    assert_eq!(s.list().selected().unwrap().key, "APP-300");
+    assert_eq!(s.writes(), [""; 0]);
+    s.keys(&["/", "再送ケース", "enter"]);
+    s.want(&["未着手  1 / 7", "進行中  0 / 3", " APP-300 ", "   APP-412 "]);
+    s.want_not(&["APP-310"]);
+    s.keys(&["esc"]);
+    s.select("APP-391");
+    s.keys(&["L"]);
+    s.want(&["進行中  4/4 上限"]); // 親の行は数えない
+}
+
+#[test]
+fn mine_nests_and_folds() {
+    let mut s = start(60, 46);
+    s.keys(&["4"]);
+    s.want(&[
+        "\n - APP-300 決済基盤の刷新",
+        "\n>  - APP-412 !!",
+        "\n       APP-414 ",
+        "\n   APP-377 !!",
+        " 6件",
+    ]);
+    s.keys(&["h"]);
+    s.want(&[">  + APP-412"]);
+    s.want_not(&["APP-414"]);
+    s.keys(&["l", "z"]);
+    s.want(&[">+ APP-300"]);
+    s.want_not(&["APP-412 !!", "APP-405"]);
+    s.keys(&["z"]);
+    s.want(&["APP-414", "APP-405"]);
+}
+
+#[test]
+fn nesting_survives_a_cycle() {
+    let mut s = start(60, 46);
+    s.keys(&["4"]);
+    let list = s.list();
+    let mut issues = list.cards()[..2].to_vec();
+    let keys = [issues[0].key.clone(), issues[1].key.clone()];
+    let stub = issues[0].fields.parent.clone().unwrap();
+    for (issue, parent) in issues.iter_mut().zip([&keys[1], &keys[0]]) {
+        let mut stub = stub.clone();
+        stub.key.clone_from(parent);
+        issue.fields.parent = Some(stub);
+    }
+    list.issues.splice(..2, issues);
+    s.keys(&["p", "/", "APP", "enter"]);
+    for key in &keys {
+        assert_eq!(s.text().matches(&format!("{key} ")).count(), 1, "{key}");
+    }
 }
 
 #[test]

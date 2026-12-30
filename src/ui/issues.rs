@@ -1,4 +1,4 @@
-//! 課題の一覧。ボード、ツリー、単純な一覧の3種類がある。
+//! 課題の一覧。ボード、ツリー、自分、単純な一覧の4種類がある。
 
 use std::{
     collections::{HashMap, HashSet},
@@ -36,6 +36,8 @@ const MAX_DEPTH: usize = 8;
 pub enum Kind {
     Board,
     Tree,
+    /// 検索の結果を、親の下にインデントして並べる
+    Mine,
     List,
 }
 
@@ -53,6 +55,8 @@ struct Row {
     /// `-`は開いている、`+`は閉じている
     mark: &'static str,
     is_selectable: bool,
+    /// その場所の課題ではなく、階層を示すために出している親
+    is_context: bool,
 }
 
 pub struct IssueTab {
@@ -62,7 +66,10 @@ pub struct IssueTab {
     pub jql: String,
     /// キャッシュの名前。空なら保存しない
     cache: String,
+    /// 一覧の課題と、階層を示すための親
     pub issues: Vec<Issue>,
+    /// `issues`のうち、先頭からの一覧の課題の数
+    card_count: usize,
     /// 取得した件数より多くの課題がある
     pub has_more: bool,
     pub at: Option<Timestamp>,
@@ -89,6 +96,8 @@ pub struct Snapshot {
     more: bool,
     jql: String,
     issues: Vec<Issue>,
+    /// 一覧にない親
+    parents: Vec<Issue>,
 }
 
 impl Snapshot {
@@ -99,6 +108,7 @@ impl Snapshot {
             more,
             jql,
             issues,
+            parents: Vec::new(),
         })
     }
 }
@@ -117,36 +127,38 @@ fn board_jql(board: &BoardConfig, project: &str, done_days: u32, uses_sub_query:
     )
 }
 
-/// 親と、その親のすべての子を足す。ツリーに抜けがなくなり、進み具合も正しく数えられる
-fn add_family(client: &Client, issues: &mut Vec<Issue>) -> Result<()> {
+fn add_new(issues: &mut Vec<Issue>, found: Vec<Issue>) {
     let mut have: HashSet<String> = issues.iter().map(|issue| issue.key.clone()).collect();
-    let add = |issues: &mut Vec<Issue>, have: &mut HashSet<String>, found: Vec<Issue>| {
-        issues.extend(
-            found
-                .into_iter()
-                .filter(|issue| have.insert(issue.key.clone())),
-        );
-    };
-    let search = |field: &str, keys: &[String]| -> Result<Vec<Issue>> {
-        let mut all = Vec::new();
-        for part in keys.chunks(100) {
-            let jql = format!("{field} in ({}) ORDER BY Rank ASC", part.join(","));
-            match client.search(&jql, LIMIT) {
-                Ok((found, _)) => all.extend(found),
-                // 閲覧できないキーがあるとJQLが失敗する。代わりに、子が持つ親の概要を使う
-                Err(Error::Api { status: 400, .. }) => {}
-                Err(error) => return Err(error),
-            }
+    let new = found
+        .into_iter()
+        .filter(|issue| have.insert(issue.key.clone()));
+    issues.extend(new);
+}
+
+fn search_keys(client: &Client, field: &str, keys: &[String]) -> Result<Vec<Issue>> {
+    let mut all = Vec::new();
+    for part in keys.chunks(100) {
+        let jql = format!("{field} in ({}) ORDER BY Rank ASC", part.join(","));
+        match client.search(&jql, LIMIT) {
+            Ok((found, _)) => all.extend(found),
+            // 閲覧できないキーがあるとJQLが失敗する。代わりに、子が持つ親の概要を使う
+            Err(Error::Api { status: 400, .. }) => {}
+            Err(error) => return Err(error),
         }
-        Ok(all)
-    };
+    }
+    Ok(all)
+}
+
+/// 一覧にない親を、最上位まで足す
+fn add_ancestors(client: &Client, issues: &mut Vec<Issue>) -> Result<()> {
     for _ in 0..3 {
+        let have: HashSet<&str> = issues.iter().map(|issue| &*issue.key).collect();
         let mut stubs: Vec<Issue> = Vec::new();
         for parent in issues
             .iter()
             .filter_map(|issue| issue.fields.parent.as_deref())
         {
-            if !have.contains(&parent.key) && stubs.iter().all(|stub| stub.key != parent.key) {
+            if !have.contains(&*parent.key) && stubs.iter().all(|stub| stub.key != parent.key) {
                 stubs.push(parent.clone());
             }
         }
@@ -154,9 +166,15 @@ fn add_family(client: &Client, issues: &mut Vec<Issue>) -> Result<()> {
             break;
         }
         let keys: Vec<_> = stubs.iter().map(|stub| stub.key.clone()).collect();
-        add(issues, &mut have, search("key", &keys)?);
-        add(issues, &mut have, stubs);
+        add_new(issues, search_keys(client, "key", &keys)?);
+        add_new(issues, stubs);
     }
+    Ok(())
+}
+
+/// 親と、その親のすべての子を足す。ツリーに抜けがなくなり、進み具合も正しく数えられる
+fn add_family(client: &Client, issues: &mut Vec<Issue>) -> Result<()> {
+    add_ancestors(client, issues)?;
     let mut parents: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     for issue in issues.iter() {
@@ -168,8 +186,8 @@ fn add_family(client: &Client, issues: &mut Vec<Issue>) -> Result<()> {
             }
         }
     }
-    let children = search("parent", &parents)?;
-    add(issues, &mut have, children);
+    let children = search_keys(client, "parent", &parents)?;
+    add_new(issues, children);
     Ok(())
 }
 
@@ -178,7 +196,7 @@ impl Cx {
         &self.board.column_config.columns
     }
 
-    /// エピックはツリーで見られるので、ボードには並べない
+    /// エピックはボードの課題として数えず、子の見出しとしてだけ出す
     fn is_card(&self, issue: &Issue) -> bool {
         self.config.epics || issue.fields.kind.hierarchy_level <= 0
     }
@@ -203,6 +221,7 @@ impl IssueTab {
             jql: jql.into(),
             cache,
             issues: Vec::new(),
+            card_count: 0,
             has_more: false,
             at: None,
             is_loading: false,
@@ -224,8 +243,15 @@ impl IssueTab {
         self.error == Some(Error::Offline)
     }
 
+    /// 一覧の課題。階層を示すための親は含まない
+    pub fn cards(&self) -> &[Issue] {
+        &self.issues[..self.card_count]
+    }
+
     pub fn show(&mut self, cx: &Cx, snapshot: Snapshot) {
         self.issues = snapshot.issues;
+        self.card_count = self.issues.len();
+        self.issues.extend(snapshot.parents);
         self.has_more = snapshot.more;
         self.at = snapshot.at.0;
         self.build(cx);
@@ -241,7 +267,7 @@ impl IssueTab {
         }
         let kind = self.kind;
         let jql = match kind {
-            Kind::List => self.jql.clone(),
+            Kind::Mine | Kind::List => self.jql.clone(),
             _ => board_jql(
                 &cx.board,
                 &cx.project,
@@ -259,8 +285,14 @@ impl IssueTab {
         let (id, store, cache) = (self.id, cx.store.clone(), self.cache.clone());
         let work = move |client: &Client| {
             let mut snapshot = Snapshot::search(client, jql)?;
-            if kind == Kind::Tree {
-                add_family(client, &mut snapshot.issues)?;
+            match kind {
+                Kind::Tree => add_family(client, &mut snapshot.issues)?,
+                Kind::Board | Kind::Mine => {
+                    let count = snapshot.issues.len();
+                    add_ancestors(client, &mut snapshot.issues)?;
+                    snapshot.parents = snapshot.issues.split_off(count);
+                }
+                Kind::List => {}
             }
             let saved = if cache.is_empty() {
                 Ok(())
@@ -320,11 +352,11 @@ impl IssueTab {
         self.rows = match self.kind {
             Kind::Board => self.board_rows(cx),
             Kind::Tree => self.tree_rows(cx),
+            Kind::Mine => self.outline(&self.matching(cx), ""),
             Kind::List => {
-                let issues = self.issues.iter().enumerate();
-                let shown = issues.filter(|(_, issue)| self.matches(cx, issue));
+                let shown = self.matching(cx).into_iter();
                 shown
-                    .map(|(index, issue)| issue_row(index, issue, 0))
+                    .map(|index| issue_row(index, &self.issues[index], 0))
                     .collect()
             }
         };
@@ -332,17 +364,78 @@ impl IssueTab {
             .rows
             .iter()
             .position(|row| row.is_selectable && Some(&row.id) == id.as_ref());
-        // 初めて表示するときは、閉じた見出しではなく課題を選ぶ
+        // 初めて表示するときは、見出しや親ではなく一覧の課題を選ぶ
         let first = self
             .rows
             .iter()
-            .position(|row| id.is_none() && row.issue.is_some());
+            .position(|row| id.is_none() && row.is_card());
         if let Some(index) = same.or(first) {
             self.current = index;
         } else {
             self.current = self.current.min(self.rows.len().saturating_sub(1));
             self.settle();
         }
+    }
+
+    fn matching(&self, cx: &Cx) -> Vec<usize> {
+        let issues = self.cards().iter().enumerate();
+        let shown = issues.filter(|(_, issue)| self.matches(cx, issue));
+        shown.map(|(index, _)| index).collect()
+    }
+
+    /// 課題を、親の下にインデントして並べる。順番は、枝の中で最初に出る課題に合わせる。
+    /// `cards`にない親も出す。同じ親を複数の列に出せるよう、行のIDの前に`scope`を付ける
+    fn outline(&self, cards: &[usize], scope: &str) -> Vec<Row> {
+        let index: HashMap<&str, usize> = self
+            .issues
+            .iter()
+            .enumerate()
+            .map(|(i, issue)| (&*issue.key, i))
+            .collect();
+        let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut roots = Vec::new();
+        let mut seen = HashSet::new();
+        for card in cards {
+            // 課題から最上位の親まで。親子関係が循環していても止まる
+            let mut path = vec![*card];
+            while let Some(parent) = path
+                .last()
+                .and_then(|i| self.issues[*i].fields.parent.as_ref())
+                .and_then(|parent| index.get(&*parent.key))
+                .filter(|parent| path.len() < MAX_DEPTH && !path.contains(parent))
+            {
+                path.push(*parent);
+            }
+            path.reverse();
+            for (depth, i) in path.iter().enumerate() {
+                if !seen.insert(*i) {
+                    continue;
+                }
+                match depth.checked_sub(1) {
+                    Some(above) => children.entry(path[above]).or_default().push(*i),
+                    None => roots.push(*i),
+                }
+            }
+        }
+        let is_card: HashSet<usize> = cards.iter().copied().collect();
+        let mut rows = Vec::new();
+        let mut rest: Vec<_> = roots.into_iter().rev().map(|i| (i, 0)).collect();
+        while let Some((i, depth)) = rest.pop() {
+            let mut row = issue_row(i, &self.issues[i], depth);
+            if !is_card.contains(&i) {
+                row.is_context = true;
+                row.id = format!("{scope}{}", row.id);
+            }
+            if let Some(children) = children.get(&i) {
+                let is_closed = self.closed.contains(&row.id) && !self.is_narrowed();
+                row.mark = if is_closed { "+" } else { "-" };
+                if !is_closed {
+                    rest.extend(children.iter().rev().map(|child| (*child, depth + 1)));
+                }
+            }
+            rows.push(row);
+        }
+        rows
     }
 
     fn board_rows(&mut self, cx: &Cx) -> Vec<Row> {
@@ -355,13 +448,13 @@ impl IssueTab {
         for (i, column) in columns.iter().enumerate() {
             let mut count = 0;
             let mut cards = Vec::new();
-            for (index, issue) in self.issues.iter().enumerate() {
+            for (index, issue) in self.cards().iter().enumerate() {
                 if !column.has(&issue.fields.status) || !cx.is_card(issue) {
                     continue;
                 }
                 count += usize::from(cx.is_counted(issue));
                 if self.matches(cx, issue) {
-                    cards.push(issue_row(index, issue, 0));
+                    cards.push(index);
                 }
             }
             let has_limit = column.max > 0 && cx.has_limits();
@@ -394,7 +487,7 @@ impl IssueTab {
                 ..Row::default()
             });
             if !is_closed {
-                rows.append(&mut cards);
+                rows.extend(self.outline(&cards, &format!("{i}/")));
             }
         }
         rows
@@ -514,12 +607,13 @@ impl IssueTab {
                 self.rows[self.current].id.clear();
                 self.build(cx);
                 let heading = self.rows.iter().position(|row| row.id == id).unwrap_or(0);
-                if self
-                    .rows
-                    .get(heading + 1)
-                    .is_some_and(|row| row.issue.is_some())
-                {
-                    self.current = heading + 1;
+                let mut inside = self.rows.iter().skip(heading + 1);
+                let count = inside
+                    .by_ref()
+                    .take_while(|row| row.issue.is_some())
+                    .position(Row::is_card);
+                if let Some(count) = count {
+                    self.current = heading + 1 + count;
                 }
                 return;
             }
@@ -595,8 +689,8 @@ impl IssueTab {
                     self.fold(cx, *side == 'h');
                 }
             }
-            Key::Char('P') if self.kind == Kind::Tree => self.go_to_parent(),
-            Key::Char('z') if self.kind == Kind::Tree => self.fold_all(cx),
+            Key::Char('P') if self.kind != Kind::List => self.go_to_parent(),
+            Key::Char('z') if matches!(self.kind, Kind::Tree | Kind::Mine) => self.fold_all(cx),
             Key::Char('x') if self.kind == Kind::Tree => {
                 self.hides_done = !self.hides_done;
                 self.build(cx);
@@ -606,6 +700,10 @@ impl IssueTab {
                     return false;
                 };
                 if self.kind == Kind::Board && matches!(character, 'H' | 'L') {
+                    if self.rows[self.current].is_context {
+                        cx.warn("この列の課題ではありません。親の状態は t で変えられます");
+                        return true;
+                    }
                     actions::shift_column(cx, issue, *character == 'L');
                     return true;
                 }
@@ -662,6 +760,17 @@ impl IssueTab {
                 "/ 絞込",
                 "? 他",
             ],
+            Kind::Mine => &[
+                "j/k 移動",
+                "h/l 閉じる/開く",
+                "P 親へ",
+                "z すべて開閉",
+                "Enter 詳細",
+                "t 状態",
+                "c コメント",
+                "/ 絞込",
+                "? 他",
+            ],
             Kind::List => &[
                 "j/k 移動",
                 "Enter 詳細",
@@ -679,7 +788,7 @@ impl IssueTab {
     pub fn status(&self, cx: &Cx) -> (String, Seg) {
         let more = if self.has_more { "+" } else { "" };
         let count = |matches: &dyn Fn(&Issue) -> bool| {
-            self.issues.iter().filter(|issue| matches(issue)).count()
+            self.cards().iter().filter(|issue| matches(issue)).count()
         };
         let mut text = match self.kind {
             Kind::Board => {
@@ -692,7 +801,7 @@ impl IssueTab {
                 let tasks = self.issues.len() - parents - subtasks;
                 format!("親 {parents}  タスク {tasks}  サブタスク {subtasks}")
             }
-            Kind::List => format!("{}{more}件", self.issues.len()),
+            Kind::Mine | Kind::List => format!("{}{more}件", self.card_count),
         };
         if !self.filter.value().is_empty() {
             text += &format!("  /{}", self.filter.value());
@@ -712,7 +821,7 @@ impl IssueTab {
             // 入力欄は状態行のすぐ上に出す
             bottom -= 1;
             let cards = self
-                .issues
+                .cards()
                 .iter()
                 .filter(|i| self.kind != Kind::Board || cx.is_card(i));
             let (mut found, mut all) = (0, 0);
@@ -752,14 +861,17 @@ impl IssueTab {
         }
         let list_height = h - preview_height;
         self.top = scroll(self.top, self.current, count, list_height);
-        // 列の最初の課題を選んだときに、見出しが隠れないようにする
-        if self.current == self.top && self.top > 0 && self.rows[self.top - 1].issue.is_none() {
-            self.top -= 1;
+        // 列や枝の最初の課題を選んだときに、見出しと親が隠れないようにする
+        if self.current == self.top {
+            while self.top > 0
+                && self.current - self.top + 1 < list_height
+                && !self.rows[self.top - 1].is_card()
+            {
+                self.top -= 1;
+            }
         }
-        let keys = self
-            .rows
-            .iter()
-            .filter_map(|row| row.issue.and(Some(width(&row.id))));
+        let rows = self.rows.iter().filter_map(|row| row.issue);
+        let keys = rows.map(|index| width(&self.issues[index].key));
         let key_width = keys.max().unwrap_or(0);
         let statuses = self
             .issues
@@ -785,7 +897,10 @@ impl IssueTab {
                 Some(issue) if self.kind == Kind::Tree => {
                     tree_line(row, issue, bg, w >= 50, status_width)
                 }
-                Some(issue) => issue_line(issue, bg, w >= 50, key_width),
+                Some(issue) => {
+                    let has_marks = self.kind == Kind::Mine;
+                    issue_line(row, issue, bg, w >= 50, key_width, has_marks)
+                }
             };
             canvas.line(top + y, &line);
             if is_current {
@@ -795,6 +910,13 @@ impl IssueTab {
         if preview_height > 0 {
             preview::draw(cx, canvas, self.selected(), top + list_height, bottom);
         }
+    }
+}
+
+impl Row {
+    /// 見出しでも、階層を示すための親でもない
+    fn is_card(&self) -> bool {
+        self.issue.is_some() && !self.is_context
     }
 }
 
@@ -904,12 +1026,35 @@ fn tree_line(
     })
 }
 
-fn issue_line(issue: &Issue, bg: ratatui::style::Color, is_wide: bool, key_width: usize) -> Line {
+fn issue_line(
+    row: &Row,
+    issue: &Issue,
+    bg: ratatui::style::Color,
+    is_wide: bool,
+    key_width: usize,
+    has_marks: bool,
+) -> Line {
     let (text, dim) = (on(bg), on(bg).fg(DIM));
     let fields = &issue.fields;
+    let mark = if has_marks {
+        pad(row.mark, 2)
+    } else {
+        String::new()
+    };
+    let indent = "  ".repeat(row.depth) + &mark;
+    if row.is_context {
+        let title = format!("{indent}{} {}", issue.key, fields.summary);
+        let line = Line::new(bg, vec![seg(dim, title)]);
+        // エピックより下の親は別の列や別の担当にあるので、状態を添える
+        return if fields.kind.hierarchy_level > 0 {
+            line
+        } else {
+            line.right(vec![seg(dim, fit(&fields.status.name, 10))])
+        };
+    }
     let mut priority = priority_seg(fields.priority.as_ref(), bg);
     priority.text = pad(&priority.text, 2) + " ";
-    let key = seg(dim, pad(&issue.key, key_width) + " ");
+    let key = seg(dim, indent + &pad(&issue.key, key_width) + " ");
     let line = Line::new(bg, vec![key, priority, seg(text, &fields.summary)]);
     if !is_wide {
         return line;
@@ -947,7 +1092,7 @@ impl ListPage {
 
     pub fn draw(&mut self, cx: &Cx, canvas: &mut Canvas) {
         let more = if self.list.has_more { "+" } else { "" };
-        let count = format!("{}{more}件", self.list.issues.len());
+        let count = format!("{}{more}件", self.list.cards().len());
         let title = Line::text(bold(on(BAR)), &self.list.title);
         canvas.line(0, &title.right(vec![seg(on(BAR).fg(DIM), count)]));
         let bottom = draw_footer(cx, canvas, self.list.status(cx), self.list.hints());
