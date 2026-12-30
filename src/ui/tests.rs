@@ -516,7 +516,7 @@ fn detail_shows_and_edits_every_field() {
     s.select("APP-412");
     s.keys(&["enter"]);
     s.want(&[
-        "バグのフィールド 6",
+        "バグのフィールド 5",
         "顧客影響",
         "本番",
         "高橋 凛",
@@ -524,9 +524,10 @@ fn detail_shows_and_edits_every_field() {
         "OPS-88 ブロック中",
         "コメント 3",
     ]);
-    s.want_not(&["原因分類", "未入力"]);
+    s.want_not(&["原因分類", "未入力", "表示できない形式"]);
     s.keys(&["f"]);
     s.want(&["共通", "バグのフィールド", "表示のみ", "原因分類", "未入力"]);
+    s.want_not(&["制限対象"]);
     s.edit("customfield_4");
     s.keys(&["環境", "enter"]);
     s.want(&["「原因分類」を保存しました", "環境差異"]);

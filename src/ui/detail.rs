@@ -303,9 +303,9 @@ fn lines(cx: &Cx, detail: &Detail, comments: &Comments, w: usize) -> Vec<Line> {
         out.extend(grid(related, w));
     }
 
-    // 空の項目は、フィールドの編集画面で入力できる
+    // 空の項目と読めない形式の項目は、フィールドの編集画面にだけ出す
     let mut extra = fields::extra(cx, detail);
-    extra.retain(|field| !value_text(detail.value(&field.id)).is_empty());
+    extra.retain(|field| fields::is_readable(detail.value(&field.id)));
     let kind = format!("{}のフィールド", fields.kind.name);
     let (long, short): (Vec<_>, Vec<_>) = extra
         .iter()
