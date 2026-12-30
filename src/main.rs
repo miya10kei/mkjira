@@ -7,6 +7,7 @@ mod time;
 mod ui;
 
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     path::PathBuf,
 };
@@ -17,7 +18,7 @@ use clap_complete::Shell;
 
 use config::{Config, Store};
 use demo::Demo;
-use jira::Client;
+use jira::{BoardConfig, Client};
 
 /// Jira Cloudの軽量TUI
 #[derive(Parser)]
@@ -76,6 +77,29 @@ fn main() -> Result<()> {
     }
 }
 
+/// 完了していないエピックの状態と、ボードで出す列
+fn check_epics(client: &Client, config: &Config, board: &BoardConfig) -> jira::Result<String> {
+    let project = if config.project.is_empty() {
+        client.board(board.id)?.location.project_key
+    } else {
+        config.project.clone()
+    };
+    let (epics, _) = client.search(&ui::epic_jql(board, &project, &[]), ui::LIMIT)?;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for epic in &epics {
+        let status = &epic.fields.status;
+        let mut columns = board.column_config.columns.iter();
+        let column = columns.find(|column| column.has(status));
+        let column = column.map_or("列なし", |column| &column.name);
+        let text = format!("{}[{}] → {column}", status.name, status.category.key);
+        *counts.entry(text).or_default() += 1;
+    }
+    let counts = counts
+        .iter()
+        .map(|(text, count)| format!("\n  {text}: {count}件"));
+    Ok(format!("{}件{}", epics.len(), counts.collect::<String>()))
+}
+
 /// mkjiraが使うAPIを、1回ずつ読み取る
 fn check(client: &Client, config: &Config) -> Result<()> {
     let mut has_failed = false;
@@ -102,6 +126,7 @@ fn check(client: &Client, config: &Config) -> Result<()> {
     report("ボード", boards.map(|boards| format!("{}件", boards.len())));
     if id != 0 {
         let board = client.board_config(id);
+        let config_of_board = board.as_ref().ok().cloned();
         let filter = board.as_ref().ok().map(|board| board.filter.id.clone());
         report(
             "ボード設定",
@@ -113,6 +138,9 @@ fn check(client: &Client, config: &Config) -> Result<()> {
                 )
             }),
         );
+        if let Some(board) = config_of_board {
+            report("エピック", check_epics(client, config, &board));
+        }
         if let Some(filter) = filter {
             let issues = client.search(&format!("filter = {filter} ORDER BY Rank ASC"), 1);
             let issue = issues

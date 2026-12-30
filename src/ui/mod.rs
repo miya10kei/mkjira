@@ -42,6 +42,7 @@ use draw::{
 };
 use fields::FieldsPage;
 use issues::{IssueTab, Kind, ListPage};
+pub use issues::{LIMIT, epic_jql};
 use jql::JqlPrompt;
 use picker::{Form, Help, Item, Picker};
 use preview::Preview;

@@ -177,13 +177,13 @@ fn board_shows_columns_limits_and_preview() {
 fn board_nests_cards_under_parents_in_each_column() {
     let mut s = start(60, 46);
     s.want(&[
-        ">  APP-412 バグ !!", // 最初に選ぶのは、親の行ではなく課題
+        ">APP-300 エピ !  決済基盤の刷新", // 進行中のエピック
         "\n   APP-391 タス !",
-        "\n APP-300 エピ 決済基盤の刷新",
+        "\n APP-300 エピ 決済基盤の刷新                         進行中",
         "\n   APP-412 バグ 決済完了メールが二重に送信される     進行中", // 別の列にある親
         "\n     APP-414 サブ ",
     ]);
-    assert_eq!(s.text().matches("\n APP-300 ").count(), 3);
+    assert_eq!(s.text().matches(" APP-300 エピ").count(), 2);
     s.select("APP-414");
     s.keys(&["P", "L"]);
     s.want(&[">  APP-412 バグ 決済", "この列の課題ではありません"]);
@@ -227,6 +227,85 @@ fn board_puts_work_in_progress_first() {
     let columns = ["- 進行中", "- レビュー中", "- 未着手", "+ 完了"];
     let places = columns.map(|name| screen.find(name).unwrap());
     assert!(places.is_sorted(), "{screen}");
+}
+
+#[test]
+fn board_shows_epics_in_progress_without_children_there() {
+    let mut s = start(60, 52);
+    let todo = s.list().issues.iter().find(|issue| issue.key == "OPS-81");
+    let todo = todo.unwrap().fields.status.clone();
+    for issue in &mut s.list().issues {
+        match &*issue.key {
+            "OPS-88" | "APP-412" => issue.fields.status = todo.clone(),
+            "OPS-70" => issue.fields.status.id = "99".into(), // ボードの列にない状態
+            _ => {}
+        }
+    }
+    s.keys(&["m"]);
+    let column = |s: &mut Screen| {
+        let screen = s.text();
+        let end = screen.find("- レビュー中").unwrap();
+        screen[screen.find("- 進行中").unwrap()..end].to_owned()
+    };
+    // 自分の課題の親だけを出す
+    let mine = column(&mut s);
+    assert!(mine.starts_with("- 進行中  1件  全体 1/4"), "{mine}");
+    assert!(mine.contains("APP-300 エピ !"), "{mine}");
+    assert!(!mine.contains("OPS-70"), "{mine}");
+    s.keys(&["m"]);
+    let all = column(&mut s);
+    assert!(all.starts_with("- 進行中  1/4"), "{all}");
+    assert!(all.contains("OPS-70  エピ    運用"), "{all}");
+    s.want(&["\n OPS-70  エピ 運用基盤の更新"]); // 未着手の子の見出し
+}
+
+#[test]
+fn board_fetches_epics_its_filter_hides() {
+    let demo = Demo::new();
+    {
+        let mut state = demo.0.lock().unwrap();
+        state.hides_epics = true;
+        for issue in &mut state.issues {
+            match issue.key {
+                "OPS-81" | "OPS-88" => issue.parent = "", // OPS-70に子をなくす
+                "OPS-70" => issue.assignee = Some(demo::ME.into()),
+                _ => {}
+            }
+        }
+    }
+    let mut s = start_with(60, 52, demo, Store::default());
+    s.want(&["\n OPS-70  エピ    運用基盤の更新", "進行中  2件  全体 3/4"]);
+}
+
+#[test]
+fn board_reports_statuses_without_a_column() {
+    let mut s = start(60, 52);
+    for issue in &mut s.list().issues {
+        let status = &mut issue.fields.status;
+        match &*issue.key {
+            "APP-377" => (status.id, status.name) = ("98".into(), "保留".into()),
+            // 列は未着手の次でも、カテゴリは未着手のままの状態
+            "APP-310" => {
+                status.id = "2".into();
+                status.name = "対応中".into();
+            }
+            _ => {}
+        }
+    }
+    s.keys(&["m", "m"]);
+    s.want(&[
+        "+ ボードの列にない状態  1\u{20}",
+        "未着手  6",
+        "\n APP-310 エピ    管理画面",
+    ]);
+    s.want_not(&["APP-377"]);
+    s.keys(&["G", "k", "enter"]);
+    s.want(&[
+        "- ボードの列にない状態",
+        ">APP-377 バグ !! iOS 19でログイン後に白画面になる      保留",
+    ]);
+    s.keys(&["L"]);
+    s.want(&["t で変えられます"]);
 }
 
 #[test]

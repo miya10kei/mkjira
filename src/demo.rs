@@ -146,6 +146,8 @@ pub struct State {
     views: usize,
     /// すべての接続を失敗させる
     pub is_down: bool,
+    /// ボードのフィルターがエピックを除く
+    pub hides_epics: bool,
     /// 利用者がプロジェクトの管理者ではない
     pub is_read_only: bool,
     /// 受けたリクエストの`METHOD パス`
