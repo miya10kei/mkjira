@@ -79,10 +79,7 @@ fn main_loop(
             terminal.clear()?;
         }
         terminal.draw(|frame| {
-            let mut canvas = draw::Canvas {
-                buffer: frame.buffer_mut(),
-                cursor: None,
-            };
+            let mut canvas = draw::Canvas::new(frame.buffer_mut());
             app.draw(&mut canvas);
             if !is_true_color {
                 draw::reduce_colors(canvas.buffer);

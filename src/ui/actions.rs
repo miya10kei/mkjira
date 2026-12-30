@@ -79,7 +79,7 @@ impl App {
         let target = key.clone();
         self.cx.call(
             move |client| {
-                let issue = client.issue(&target, false)?;
+                let issue = client.issue(&target)?;
                 client.touch(&issue.id);
                 Ok(issue)
             },

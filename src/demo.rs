@@ -78,7 +78,9 @@ const fn custom(
 }
 
 #[rustfmt::skip]
-const CUSTOM_FIELDS: [Custom; 10] = [
+const CUSTOM_FIELDS: [Custom; 12] = [
+    custom("12", "customfield_12", "環境", "string", "", "textfield", &[]),
+    custom("12", "customfield_11", "Flagged", "array", "option", "multicheckboxes", &[("111", "Impediment")]),
     custom("12", "customfield_1", "顧客影響", "option", "", "select", &[("11", "大"), ("12", "中"), ("13", "小")]),
     custom("12", "customfield_2", "発生環境", "array", "option", "multiselect", &[("21", "本番"), ("22", "ステージング"), ("23", "開発")]),
     custom("12", "customfield_3", "QA担当", "user", "", "userpicker", &[]),
@@ -322,6 +324,11 @@ impl State {
             ),
             ("customfield_3".into(), user("u-takahashi")),
             ("customfield_5".into(), json!({ "app": "x" })),
+            ("customfield_12".into(), json!("iOS 19")),
+            (
+                "customfield_11".into(),
+                json!([option("customfield_11", "111")]),
+            ),
         ]);
         bug.description = adf::from_markdown(
             "Webhookの再送と画面遷移が重なると、同じ注文に対して完了メールが2通届く。\n\n## 再現手順\n\n\
@@ -722,7 +729,7 @@ impl State {
                 let issue = &self.issues[index];
                 let fields: Vec<&str> = query("fields").split(',').collect();
                 let mut value = self.issue_json(issue, &fields);
-                if query("expand").contains("editmeta") {
+                if query("expand").contains("names") {
                     let meta = self.meta(issue.kind, issue.project());
                     let part = |name: &str| -> Value {
                         let parts = meta.iter().map(|(id, f)| (id.to_string(), f[name].clone()));

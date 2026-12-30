@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use super::{
     Cx, Key, Layer, actions,
     draw::{
-        BAR, BASE, BLUE, Canvas, DIM, GREEN, Line, PANEL, Seg, accent, bold, clean, doc_lines, on,
-        pad, paragraph, priority_seg, seg, status_color, width, wrap,
+        BAR, BASE, BLUE, Canvas, DIM, GREEN, Line, Seg, accent, bold, clean, doc_lines, on, pad,
+        paragraph, priority_seg, seg, status_color, width, wrap,
     },
     draw_footer,
     fields::{self, FieldsPage, value_text},
@@ -127,7 +127,9 @@ impl DetailPage {
         let status = String::from("c と e は $EDITOR で開く");
         let sync = sync_seg(self.at, self.is_loading, false);
         let bottom = draw_footer(cx, canvas, (status, sync), &HINTS);
-        self.page = bottom - 1;
+        let edge = canvas.frame_rows();
+        self.page = bottom - 1 - edge;
+        let w = canvas.width() - edge; // 枠の左右にも、上下と同じだけ使う
         let mut title = Line::new(BAR, vec![seg(accent(BAR), &self.key)]);
         let dim = on(BAR).fg(DIM);
         let lines = match &self.content {
@@ -135,12 +137,12 @@ impl DetailPage {
                 title
                     .left
                     .push(seg(dim, format!("  {}", detail.issue.fields.kind.name)));
-                lines(cx, detail, comments, canvas.width())
+                lines(cx, detail, comments, w)
             }
             None => {
                 let error = self.error.as_ref().map(ToString::to_string);
                 let message = error.unwrap_or_else(|| "読み込み中".into());
-                paragraph(on(BASE).fg(DIM), &message, canvas.width() - 2)
+                paragraph(on(BASE).fg(DIM), &message, w - 2)
             }
         };
         self.total = lines.len();
@@ -150,7 +152,9 @@ impl DetailPage {
             title.right = vec![seg(dim, format!("{}%", percent.min(100)))];
         }
         canvas.line(0, &title);
-        canvas.lines(1, bottom, &lines[self.top..], BASE);
+        canvas.frame((1, bottom), BASE, |canvas, top, bottom| {
+            canvas.lines(top, bottom, &lines[self.top..], BASE);
+        });
     }
 }
 
@@ -189,18 +193,16 @@ struct Cell {
 }
 
 fn cell(label: impl Into<String>, value: &str) -> Cell {
-    let value = match value {
-        "" => seg(on(BASE).fg(DIM), "未入力"),
-        _ => seg(on(BASE), value),
-    };
     Cell {
         label: label.into(),
-        value: vec![value],
+        value: vec![seg(on(BASE), value)],
     }
 }
 
-/// 項目名と値を2列に並べる。長い値は、折り返して1行全体を使う
+/// 項目名と値を2列に並べる。値が空の項目は出さない。長い値は、折り返して1行全体を使う
 fn grid(cells: Vec<Cell>, w: usize) -> Vec<Line> {
+    let mut cells = cells;
+    cells.retain(|cell| cell.value.iter().any(|part| !part.text.is_empty()));
     let mut out = Vec::new();
     let half = (w - 2) / 2;
     let labels = cells.iter().map(|cell| width(&cell.label).min(12)).max();
@@ -220,7 +222,7 @@ fn grid(cells: Vec<Cell>, w: usize) -> Vec<Line> {
     let mut cells = cells.into_iter().peekable();
     while let Some(cell) = cells.next() {
         let used = size(&cell);
-        let is_short = w >= 50 && used < half;
+        let is_short = w >= 48 && used < half;
         let mut line = Line::new(BASE, vec![label(&cell)]);
         if is_short && let Some(next) = cells.next_if(|next| size(next) < half) {
             line.left.extend(cell.value);
@@ -245,8 +247,11 @@ fn grid(cells: Vec<Cell>, w: usize) -> Vec<Line> {
 }
 
 fn section(out: &mut Vec<Line>, title: String, right: String) {
-    out.push(Line::blank(BASE));
-    out.push(Line::text(bold(on(PANEL)), title).right(vec![seg(on(PANEL).fg(DIM), right)]));
+    let mut line = Line::section(accent(BASE), title);
+    if !right.is_empty() {
+        line.right = vec![seg(on(BASE).fg(DIM), right)];
+    }
+    out.push(line);
 }
 
 fn lines(cx: &Cx, detail: &Detail, comments: &Comments, w: usize) -> Vec<Line> {
@@ -255,7 +260,7 @@ fn lines(cx: &Cx, detail: &Detail, comments: &Comments, w: usize) -> Vec<Line> {
     let name = |user: &Option<User>| user.as_ref().map_or("", |u| &u.display_name).to_owned();
 
     let mut out = paragraph(bold(text), &fields.summary, w - 2);
-    out.push(Line::blank(BASE));
+    section(&mut out, "基本情報".into(), String::new());
     let mut status = cell("状態", &fields.status.name);
     status.value[0].style = text.fg(status_color(&fields.status));
     let mut priority = cell("優先度", fields.priority.as_ref().map_or("", |p| &p.name));
@@ -293,9 +298,14 @@ fn lines(cx: &Cx, detail: &Detail, comments: &Comments, w: usize) -> Vec<Line> {
         };
         related.push(cell("修正版", &format!("{}{note}", version.name)));
     }
-    out.extend(grid(related, w));
+    if !related.is_empty() {
+        section(&mut out, "関連".into(), String::new());
+        out.extend(grid(related, w));
+    }
 
-    let extra = fields::extra(cx, detail);
+    // 空の項目は、フィールドの編集画面で入力できる
+    let mut extra = fields::extra(cx, detail);
+    extra.retain(|field| !value_text(detail.value(&field.id)).is_empty());
     let kind = format!("{}のフィールド", fields.kind.name);
     let (long, short): (Vec<_>, Vec<_>) = extra
         .iter()
@@ -311,12 +321,11 @@ fn lines(cx: &Cx, detail: &Detail, comments: &Comments, w: usize) -> Vec<Line> {
         section(&mut out, field.name.clone(), kind.clone());
         out.extend(doc_lines(detail.value(&field.id), w - 2, BASE));
     }
-    section(&mut out, "説明".into(), String::new());
     let body = doc_lines(&fields.description, w - 2, BASE);
-    if body.is_empty() {
-        out.push(Line::text(dim, "未入力"));
+    if !body.is_empty() {
+        section(&mut out, "説明".into(), String::new());
+        out.extend(body);
     }
-    out.extend(body);
 
     if !fields.subtasks.is_empty() {
         let is_done = |issue: &&Issue| issue.fields.status.is_done();
@@ -346,7 +355,9 @@ fn lines(cx: &Cx, detail: &Detail, comments: &Comments, w: usize) -> Vec<Line> {
     } else {
         String::new()
     };
-    section(&mut out, format!("コメント {}", comments.total), note);
+    if comments.total > 0 {
+        section(&mut out, format!("コメント {}", comments.total), note);
+    }
     for comment in comments.comments.iter().rev() {
         let author = seg(text.fg(BLUE), format!("{}  ", comment.author.display_name));
         let when = comment.created.0.map(time::clock).unwrap_or_default();
