@@ -19,8 +19,11 @@ struct Screen {
     size: (u16, u16),
 }
 
+/// 全員の課題を表示した状態で始める
 fn start(w: u16, h: u16) -> Screen {
-    start_with(w, h, Demo::new(), Store::default())
+    let mut screen = start_with(w, h, Demo::new(), Store::default());
+    screen.keys(&["m"]);
+    screen
 }
 
 fn start_with(w: u16, h: u16, demo: Demo, store: Store) -> Screen {
@@ -154,7 +157,7 @@ impl Screen {
 
 #[test]
 fn board_shows_columns_limits_and_preview() {
-    let mut s = start(60, 46);
+    let mut s = start(60, 52);
     s.want(&[
         "未着手  7",
         "進行中  3/4",
@@ -164,9 +167,7 @@ fn board_shows_columns_limits_and_preview() {
     ]);
     s.select("APP-412");
     s.want(&["メールが2通届く。", "コメント 3件中の最新"]);
-    s.keys(&["m"]);
-    s.want_not(&["OPS-88"]);
-    s.keys(&["esc", "/", "webhook", "enter"]);
+    s.keys(&["/", "webhook", "enter"]);
     s.want(&["APP-391"]);
     s.want_not(&["APP-405"]);
     assert_eq!(s.writes(), [""; 0]);
@@ -176,21 +177,27 @@ fn board_shows_columns_limits_and_preview() {
 fn board_nests_cards_under_parents_in_each_column() {
     let mut s = start(60, 46);
     s.want(&[
-        ">APP-377", // 最初に選ぶのは、親の行ではなく課題
-        "\n   APP-391 !",
-        "\n   APP-412 決済完了メールが二重に送信される          進行中", // 別の列にある親
-        "\n     APP-414 ",
-        "\n   APP-412 !!",
+        ">  APP-412 バグ !!", // 最初に選ぶのは、親の行ではなく課題
+        "\n   APP-391 タス !",
+        "\n APP-300 エピ 決済基盤の刷新",
+        "\n   APP-412 バグ 決済完了メールが二重に送信される     進行中", // 別の列にある親
+        "\n     APP-414 サブ ",
     ]);
-    assert_eq!(s.text().matches(" APP-300 ").count(), 3);
+    assert_eq!(s.text().matches("\n APP-300 ").count(), 3);
     s.select("APP-414");
     s.keys(&["P", "L"]);
-    s.want(&[">  APP-412 決済", "この列の課題ではありません"]);
+    s.want(&[">  APP-412 バグ 決済", "この列の課題ではありません"]);
     s.keys(&["P", "H"]);
     assert_eq!(s.list().selected().unwrap().key, "APP-300");
     assert_eq!(s.writes(), [""; 0]);
     s.keys(&["/", "再送ケース", "enter"]);
-    s.want(&["未着手  1 / 7", "進行中  0 / 3", " APP-300 ", "   APP-412 "]);
+    s.want(&[
+        "未着手  1件  全体 7",
+        "進行中  0件  全体 3/4",
+        "     APP-414",
+        " APP-300 ",
+        "   APP-412 ",
+    ]);
     s.want_not(&["APP-310"]);
     s.keys(&["esc"]);
     s.select("APP-391");
@@ -199,44 +206,54 @@ fn board_nests_cards_under_parents_in_each_column() {
 }
 
 #[test]
-fn mine_nests_and_folds() {
-    let mut s = start(60, 46);
-    s.keys(&["4"]);
-    s.want(&[
-        "\n - APP-300 決済基盤の刷新",
-        "\n>  - APP-412 !!",
-        "\n       APP-414 ",
-        "\n   APP-377 !!",
-        " 6件",
-    ]);
-    s.keys(&["h"]);
-    s.want(&[">  + APP-412"]);
-    s.want_not(&["APP-414"]);
-    s.keys(&["l", "z"]);
-    s.want(&[">+ APP-300"]);
-    s.want_not(&["APP-412 !!", "APP-405"]);
-    s.keys(&["z"]);
-    s.want(&["APP-414", "APP-405"]);
-}
-
-#[test]
 fn nesting_survives_a_cycle() {
     let mut s = start(60, 46);
-    s.keys(&["4"]);
-    let list = s.list();
-    let mut issues = list.cards()[..2].to_vec();
-    let keys = [issues[0].key.clone(), issues[1].key.clone()];
-    let stub = issues[0].fields.parent.clone().unwrap();
-    for (issue, parent) in issues.iter_mut().zip([&keys[1], &keys[0]]) {
-        let mut stub = stub.clone();
-        stub.key.clone_from(parent);
-        issue.fields.parent = Some(stub);
+    let keys = ["APP-391", "APP-420"]; // 同じ列にある
+    for (key, parent) in keys.iter().zip(["APP-420", "APP-391"]) {
+        let mut issues = s.list().issues.iter_mut();
+        let issue = issues.find(|issue| issue.key == *key).unwrap();
+        issue.fields.parent.as_mut().unwrap().key = parent.into();
     }
-    list.issues.splice(..2, issues);
     s.keys(&["p", "/", "APP", "enter"]);
     for key in &keys {
         assert_eq!(s.text().matches(&format!("{key} ")).count(), 1, "{key}");
     }
+}
+
+#[test]
+fn board_puts_work_in_progress_first() {
+    let mut s = start(60, 52);
+    let screen = s.text();
+    let columns = ["- 進行中", "- レビュー中", "- 未着手", "+ 完了"];
+    let places = columns.map(|name| screen.find(name).unwrap());
+    assert!(places.is_sorted(), "{screen}");
+}
+
+#[test]
+fn board_starts_with_my_issues_and_closed_done_columns() {
+    let dir = temp_dir("mine");
+    let mut s = start_with(60, 46, Demo::new(), Store::at(&dir));
+    s.want(&[
+        "- 進行中  2件  全体 3/4",
+        "- レビュー中  1件  全体 2/2 上限",
+        "\n                                                            \n - 未着手", // 列の境目
+        "+ 完了  2件  全体 5",
+        "APPカンバン  6件  自分のみ",
+    ]);
+    s.want_not(&["OPS-88", "APP-413"]);
+    s.keys(&["esc"]);
+    s.want_not(&["OPS-88"]);
+    s.keys(&["G", "enter"]);
+    s.want(&["- 完了  2件", ">  ", "APP-413", "APP-369"]);
+    s.want_not(&["APP-371"]);
+    s.keys(&["h", "m", "g"]);
+    s.want(&["OPS-88", "進行中  3/4"]);
+
+    // 次からは、つながらなくても自分の課題に絞り込める
+    let demo = Demo::new();
+    demo.0.lock().unwrap().is_down = true;
+    let mut s = start_with(60, 46, demo, Store::at(&dir));
+    s.want(&["APP-412", "オフライン", "自分のみ"]);
 }
 
 #[test]
@@ -248,33 +265,35 @@ fn folds_and_opens_columns() {
     s.keys(&["h"]);
     s.want(&["+ 完了  5"]);
     s.keys(&["g", "h"]);
-    s.want(&["+ 未着手  7"]);
-    s.want_not(&["APP-377 "]);
+    s.want(&["+ 進行中  3/4"]);
+    s.want_not(&["APP-405 "]);
 }
 
 #[test]
 fn preview_is_fetched_once() {
     let mut s = start(60, 46);
     s.keys(&["j", "k", "j", "k"]);
-    assert_eq!(s.count("GET /rest/api/3/issue/APP-377"), 1);
+    assert_eq!(s.count("GET /rest/api/3/issue/APP-412"), 1);
     s.jira.lock().unwrap().is_down = true;
-    s.select("APP-412");
+    s.select("APP-377");
     s.want(&["Jiraに接続できません"]);
     s.jira.lock().unwrap().is_down = false;
     s.keys(&["k", "j"]);
-    s.want(&["メールが2通届く。"]);
+    s.want(&["説明なし"]);
 }
 
 #[test]
 fn draws_at_any_size() {
     let mut s = start(40, 40);
-    s.want(&["+2", "APP-412 !!"]);
+    s.want(&["APP-412 バグ !!"]);
     s.want_not(&["佐藤   "]);
+    s.size = (24, 40);
+    s.want(&["1 ボード", " +"]); // 入りきらないタブの数
     for size in [(20, 8), (10, 3), (1, 1), (33, 12), (61, 23), (200, 60)] {
         s.size = size;
         s.keys(&[
             "1", "2", "3", "4", "?", "q", "1", "enter", "f", "enter", "esc", "q", "G", "q", ":",
-            "p", "esc", "t", "esc", "a", "esc", "/", "a", "esc", "3", "R", "esc", "n", "esc", "l",
+            "p", "esc", "t", "esc", "a", "esc", "/", "a", "esc", "2", "R", "esc", "n", "esc", "l",
             "h", "1",
         ]);
         assert!(s.app.layers.is_empty());
@@ -327,30 +346,13 @@ fn assigns_a_searched_user() {
 }
 
 #[test]
-fn tree_indents_and_folds() {
+fn has_three_tabs_that_show_issue_types() {
     let mut s = start(60, 46);
-    s.keys(&["2"]);
-    s.want(&[
-        "- APP-300 決済基盤の刷新",
-        "1/4 完了",
-        "   - APP-412",
-        "       APP-413 重複判定の追加",
-        "親なし",
-    ]);
-    s.keys(&["x"]);
-    s.want_not(&["APP-413"]);
-    s.want(&["1/4 完了"]); // 隠しても、件数には数える
-    s.keys(&["x"]);
-    s.select("APP-413");
-    s.keys(&["P"]);
-    assert_eq!(s.list().selected().unwrap().key, "APP-412");
-    s.keys(&["h"]);
-    s.want(&[">  + APP-412"]);
-    s.keys(&["z"]);
-    s.want(&["+ APP-300"]);
-    s.want_not(&["APP-391"]);
-    s.keys(&["z"]);
-    s.want(&["APP-391", "APP-413"]);
+    s.want(&[" 1 ボード  2 リリース  3 最近 "]);
+    s.select("APP-412");
+    s.want(&["\n バグ  佐藤 "]); // プレビューには正式な名前
+    s.keys(&["3"]);
+    s.want(&["APP-412 バグ !!", "件"]);
 }
 
 #[test]
@@ -460,7 +462,7 @@ fn does_not_overwrite_a_concurrent_edit() {
 #[test]
 fn release_moves_open_issues_after_confirmation() {
     let mut s = start(60, 46);
-    s.keys(&["3"]);
+    s.keys(&["2"]);
     s.want(&["未リリース  3", "2日超過", "最新 2.7.3"]);
     s.keys(&["j", "R"]);
     s.want(&["2.8.0 をリリース", "3件が未完了", "2.9.0 へ移す"]);
@@ -484,11 +486,11 @@ fn release_moves_open_issues_after_confirmation() {
 fn release_can_leave_issues_or_pick_a_version() {
     let mut s = start(60, 46);
     s.keys(&[
-        "3", "j", "R", "j", "enter", "2.7.4", "enter", "2.8.0", "enter",
+        "2", "j", "R", "j", "enter", "2.7.4", "enter", "2.8.0", "enter",
     ]);
     s.want(&["(3件を 2.7.4 へ移動)"]);
     let mut s = start(60, 46);
-    s.keys(&["3", "j", "R", "j", "j", "enter", "2.8.0", "enter"]);
+    s.keys(&["2", "j", "R", "j", "j", "enter", "2.8.0", "enter"]);
     s.want(&["2.8.0 をリリースしました"]);
     assert_eq!(s.writes().len(), 1);
 }
@@ -499,7 +501,7 @@ fn releases_are_read_only_without_permission() {
     demo.0.lock().unwrap().is_read_only = true;
     let mut s = start_with(60, 46, demo, Store::default());
     for key in ["R", "n", "e"] {
-        s.keys(&["3", key]);
+        s.keys(&["2", key]);
         s.want(&["閲覧のみです"]);
     }
 }
@@ -507,7 +509,7 @@ fn releases_are_read_only_without_permission() {
 #[test]
 fn creates_and_edits_versions() {
     let mut s = start(60, 46);
-    s.keys(&["3", "n", "3.0.0", "tab", "tab", "2027-03-01", "enter"]);
+    s.keys(&["2", "n", "3.0.0", "tab", "tab", "2027-03-01", "enter"]);
     s.want(&["3.0.0 を保存しました", "未リリース  4"]);
     s.keys(&["e", "tab", "tab", "tab", "^u", "緊急", "enter"]);
     s.want(&["2.7.4  緊急"]);
@@ -516,7 +518,7 @@ fn creates_and_edits_versions() {
 #[test]
 fn copies_release_notes() {
     let mut s = start(60, 46);
-    s.keys(&["3", "y"]);
+    s.keys(&["2", "y"]);
     s.want(&["リリースノート (2件)"]);
     let notes = s.app.cx.clipboard.take().unwrap();
     assert!(notes.starts_with("## 2.7.4 ("), "{notes}");
@@ -539,10 +541,10 @@ fn jql_completes_reports_errors_and_saves_tabs() {
     s.keys(&["^u", "priority = Highest", "enter"]);
     s.want(&["JQLの結果", "3件", "APP-377", "APP-412"]);
     s.keys(&[":", "^s", "最優先", "enter"]);
-    s.want(&["6 最優先", "タブ「最優先」を追加しました"]);
+    s.want(&["4 最優先", "タブ「最優先」を追加しました"]);
 
     let mut s = start_with(60, 46, Demo::new(), Store::at(&dir));
-    s.keys(&["6"]);
+    s.keys(&["4"]);
     s.want(&["APP-401"]);
     s.keys(&[":", "^p"]);
     s.want(&[": priority = Highest"]);

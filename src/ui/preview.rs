@@ -7,8 +7,8 @@ use serde_json::Value;
 use super::{
     Cx,
     draw::{
-        BLUE, Canvas, DIM, Line, PANEL, accent, bold, doc_lines, on, paragraph, priority_seg, seg,
-        short_name,
+        BLUE, Canvas, DIM, Line, PANEL, accent, bold, doc_lines, kind_seg, on, paragraph,
+        priority_seg, seg, short_name,
     },
     issues::IssueTab,
 };
@@ -107,10 +107,10 @@ pub fn draw(cx: &Cx, canvas: &mut Canvas, issue: Option<&Issue>, top: usize, bot
         return canvas.lines(top, bottom, &[], PANEL);
     };
     let fields = &issue.fields;
-    let mut info = vec![seg(
-        text,
-        format!("{}  ", short_name(fields.assignee.as_ref())),
-    )];
+    let kind = kind_seg(&fields.kind, PANEL).style;
+    let mut info = vec![seg(kind, format!("{}  ", fields.kind.name))];
+    let assignee = short_name(fields.assignee.as_ref());
+    info.push(seg(text, format!("{assignee}  ")));
     if let Some(priority) = &fields.priority {
         let mark = priority_seg(Some(priority), PANEL);
         if !mark.text.is_empty() {

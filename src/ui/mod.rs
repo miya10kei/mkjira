@@ -410,8 +410,12 @@ impl App {
     }
 
     fn load_me(&mut self) {
+        if let Some(me) = self.cx.store.load_cache("me") {
+            self.cx.me = me; // 起動してすぐ、自分の課題に絞り込めるようにする
+        }
         self.cx.call(Client::myself, |app, me| match me {
             Ok(me) => {
+                let _ = app.cx.store.save_cache("me", &me); // なくても動く
                 app.cx.me = me;
                 app.rebuild_lists();
             }
@@ -490,14 +494,7 @@ impl App {
         };
         self.tabs = vec![
             add(Kind::Board, "ボード", "", format!("board-issues-{id}")),
-            add(Kind::Tree, "ツリー", "", format!("tree-issues-{id}")),
             Tab::Release(Box::default()),
-            add(
-                Kind::Mine,
-                "自分",
-                "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
-                "mine".into(),
-            ),
             add(
                 Kind::List,
                 "最近",
