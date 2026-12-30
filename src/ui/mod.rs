@@ -493,7 +493,7 @@ impl App {
             add(Kind::Tree, "ツリー", "", format!("tree-issues-{id}")),
             Tab::Release(Box::default()),
             add(
-                Kind::List,
+                Kind::Mine,
                 "自分",
                 "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
                 "mine".into(),

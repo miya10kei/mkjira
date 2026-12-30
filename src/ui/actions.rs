@@ -119,7 +119,7 @@ impl App {
             return None;
         }
         let is_inside = |i: &&Issue| column.has(&i.fields.status) && self.cx.is_counted(i);
-        let count = board.issues.iter().filter(is_inside).count();
+        let count = board.cards().iter().filter(is_inside).count();
         Some((format!("{count}/{}", column.max), count + 1 > column.max))
     }
 
