@@ -176,14 +176,13 @@ fn board_shows_columns_limits_and_preview() {
 fn board_nests_cards_under_parents_in_each_column() {
     let mut s = start(60, 46);
     s.want(&[
-        ">  APP-412", // 最初に選ぶのは、親の行ではなく課題
+        ">  APP-412 バグ !!", // 最初に選ぶのは、親の行ではなく課題
         "\n   APP-391 タス !",
         "\n APP-300 エピ 決済基盤の刷新",
         "\n   APP-412 バグ 決済完了メールが二重に送信される     進行中", // 別の列にある親
         "\n     APP-414 サブ ",
-        "\n   APP-412 バグ !!",
     ]);
-    assert_eq!(s.text().matches(" APP-300 ").count(), 3);
+    assert_eq!(s.text().matches("\n APP-300 ").count(), 3);
     s.select("APP-414");
     s.keys(&["P", "L"]);
     s.want(&[">  APP-412 バグ 決済", "この列の課題ではありません"]);
