@@ -849,11 +849,12 @@ impl IssueTab {
         }
     }
 
-    /// 画面の各行に出す行の番号。`None`は、続いた課題の間の線
+    /// 画面の各行に出す行の番号。`None`は、親子のまとまりの間の線
     fn screen_lines(&self) -> Vec<Option<usize>> {
         let mut lines = Vec::with_capacity(self.rows.len() * 2);
         for (i, row) in self.rows.iter().enumerate() {
-            if i > 0 && row.issue.is_some() && self.rows[i - 1].issue.is_some() {
+            let is_first = i == 0 || self.rows[i - 1].issue.is_none();
+            if row.issue.is_some() && row.depth == 0 && !is_first {
                 lines.push(None);
             }
             lines.push(Some(i));

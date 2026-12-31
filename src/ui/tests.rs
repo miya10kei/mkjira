@@ -438,14 +438,17 @@ fn preview_shows_chosen_fields() {
 }
 
 #[test]
-fn draws_lines_between_issues() {
+fn draws_lines_between_families() {
     let mut s = start(60, 90);
     let line = format!("\n {} \n", "─".repeat(56));
     let screen = s.text();
-    // 見出しと最初の課題の間、列の境目には入れない
+    // 親子の間、見出しの直後、列の境目には入れない
     assert!(screen.contains("- 進行中  3/4"));
     let column = &screen[screen.find("- 進行中").unwrap()..screen.find("- レビュー中").unwrap()];
-    assert_eq!(column.matches(&line).count(), 5, "{column}");
+    assert_eq!(column.matches(&line).count(), 2, "{column}");
+    for key in ["APP-310", "OPS-70"] {
+        assert!(column.contains(&format!("{line} {key}")), "{column}");
+    }
 
     // 線の分も数えて、選んだ課題が見えるように送る
     let mut s = start(60, 30);
