@@ -832,7 +832,7 @@ impl IssueTab {
         }
         let h = bottom - top;
         // 一覧の枠も含めた行数
-        let count = self.rows.len() + canvas.frame_rows();
+        let count = self.screen_lines().len() + canvas.frame_rows();
         let mut preview_height = 0;
         if self.has_preview && !self.is_filtering && h >= 20 {
             preview_height = (h * 2 / 5).min(18);
@@ -849,14 +849,29 @@ impl IssueTab {
         }
     }
 
+    /// 画面の各行に出す行の番号。`None`は、続いた課題の間の線
+    fn screen_lines(&self) -> Vec<Option<usize>> {
+        let mut lines = Vec::with_capacity(self.rows.len() * 2);
+        for (i, row) in self.rows.iter().enumerate() {
+            if i > 0 && row.issue.is_some() && self.rows[i - 1].issue.is_some() {
+                lines.push(None);
+            }
+            lines.push(Some(i));
+        }
+        lines
+    }
+
     fn draw_rows(&mut self, cx: &Cx, canvas: &mut Canvas, top: usize, bottom: usize) {
         let list_height = bottom - top;
-        self.top = scroll(self.top, self.current, self.rows.len(), list_height);
+        let lines = self.screen_lines();
+        let current = lines.iter().position(|line| *line == Some(self.current));
+        let current = current.unwrap_or(0);
+        self.top = scroll(self.top, current, lines.len(), list_height);
         // 列や枝の最初の課題を選んだときに、見出しと親が隠れないようにする
-        if self.current == self.top {
+        if current == self.top {
             while self.top > 0
-                && self.current - self.top + 1 < list_height
-                && !self.rows[self.top - 1].is_card()
+                && current - self.top + 1 < list_height
+                && !lines[self.top - 1].is_some_and(|i| self.rows[i].is_card())
             {
                 self.top -= 1;
             }
@@ -868,11 +883,17 @@ impl IssueTab {
         let kinds = kinds.map(|i| width(&kind_seg(&self.issues[i].fields.kind, BASE).text));
         let kind_width = kinds.max().unwrap_or(0);
         for y in 0..list_height {
-            let index = self.top + y;
-            let Some(row) = self.rows.get(index) else {
-                canvas.line(top + y, &Line::blank(BASE));
-                continue;
+            let index = match lines.get(self.top + y) {
+                Some(Some(index)) => *index,
+                line => {
+                    canvas.line(top + y, &Line::blank(BASE));
+                    if line.is_some() {
+                        canvas.rule(top + y);
+                    }
+                    continue;
+                }
             };
+            let row = &self.rows[index];
             let is_current = index == self.current && row.is_selectable;
             let bg = if is_current {
                 SELECT
