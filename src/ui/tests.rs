@@ -166,7 +166,7 @@ impl Screen {
 
 #[test]
 fn board_shows_columns_limits_and_preview() {
-    let mut s = start(60, 52);
+    let mut s = start(60, 90);
     s.want(&[
         "未着手  7",
         "進行中  3/4",
@@ -184,7 +184,7 @@ fn board_shows_columns_limits_and_preview() {
 
 #[test]
 fn board_nests_cards_under_parents_in_each_column() {
-    let mut s = start(60, 46);
+    let mut s = start(60, 90);
     s.want(&[
         ">APP-300 エピ !  決済基盤の刷新", // 進行中のエピック
         "\n   APP-391 タス !",
@@ -231,7 +231,7 @@ fn nesting_survives_a_cycle() {
 
 #[test]
 fn board_puts_work_in_progress_first() {
-    let mut s = start(60, 52);
+    let mut s = start(60, 90);
     let screen = s.text();
     let columns = ["- 進行中", "- レビュー中", "- 未着手", "+ 完了"];
     let places = columns.map(|name| screen.find(name).unwrap());
@@ -240,7 +240,7 @@ fn board_puts_work_in_progress_first() {
 
 #[test]
 fn board_shows_epics_in_progress_without_children_there() {
-    let mut s = start(60, 52);
+    let mut s = start(60, 90);
     let todo = s.list().issues.iter().find(|issue| issue.key == "OPS-81");
     let todo = todo.unwrap().fields.status.clone();
     for issue in &mut s.list().issues {
@@ -288,7 +288,7 @@ fn board_fetches_epics_its_filter_hides() {
 
 #[test]
 fn board_reports_statuses_without_a_column() {
-    let mut s = start(60, 52);
+    let mut s = start(60, 90);
     for issue in &mut s.list().issues {
         let status = &mut issue.fields.status;
         match &*issue.key {
@@ -343,7 +343,7 @@ fn board_places_epics_by_status_name_on_team_managed_boards() {
 #[test]
 fn board_starts_with_my_issues_and_only_work_in_progress_open() {
     let dir = temp_dir("mine");
-    let mut s = start_with(60, 46, Demo::new(), Store::at(&dir));
+    let mut s = start_with(60, 90, Demo::new(), Store::at(&dir));
     s.want(&[
         "- 進行中  2件  全体 3/4",
         "- レビュー中  1件  全体 2/2 上限",
@@ -438,6 +438,27 @@ fn preview_shows_chosen_fields() {
 }
 
 #[test]
+fn draws_lines_between_issues() {
+    let mut s = start(60, 90);
+    let line = format!("\n {} \n", "─".repeat(56));
+    let screen = s.text();
+    // 見出しと最初の課題の間、列の境目には入れない
+    assert!(screen.contains("- 進行中  3/4"));
+    let column = &screen[screen.find("- 進行中").unwrap()..screen.find("- レビュー中").unwrap()];
+    assert_eq!(column.matches(&line).count(), 5, "{column}");
+
+    // 線の分も数えて、選んだ課題が見えるように送る
+    let mut s = start(60, 30);
+    for _ in 0..12 {
+        s.keys(&["j"]);
+        let screen = s.text();
+        assert!(screen.contains("\n>"), "{screen}");
+    }
+    s.keys(&["g"]);
+    s.want(&["- 進行中"]);
+}
+
+#[test]
 fn draws_at_any_size() {
     let mut s = start(40, 40);
     s.want(&["APP-412 バグ !!"]);
@@ -457,7 +478,7 @@ fn draws_at_any_size() {
 
 #[test]
 fn transition_asks_for_required_fields() {
-    let mut s = start(60, 52);
+    let mut s = start(60, 90);
     s.select("APP-405");
     s.keys(&["t"]);
     s.want(&[
