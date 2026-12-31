@@ -20,7 +20,7 @@ pub const BAR: Color = Color::Rgb(0x2b, 0x30, 0x45);
 pub const SELECT: Color = Color::Rgb(0x36, 0x40, 0x64);
 /// 枠線
 pub const EDGE: Color = Color::Rgb(0x6b, 0x73, 0x94);
-/// 課題の間の線。枠線より目立たせない
+/// 親子のまとまりの間の線。枠線より目立たせない
 pub const RULE: Color = Color::Rgb(0x3a, 0x41, 0x58);
 pub const TEXT: Color = Color::Rgb(0xdd, 0xe1, 0xee);
 pub const SOFT: Color = Color::Rgb(0xc3, 0xc8, 0xd8);
